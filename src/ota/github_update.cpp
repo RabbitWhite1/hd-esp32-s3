@@ -7,6 +7,8 @@
 #include "../config/config.h"
 #include "../sdcard/sdcard.h"  // the release list is cached on the card across reboots
 #include "../logging/logging.h"
+#include "../diagnostics/diagnostics.h"
+#include "../http_body/http_body.h"
 #include <WiFiClient.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -275,6 +277,7 @@ bool ghRefreshIfStale(unsigned long maxAgeSec) {
 }
 
 bool ghRefresh() {
+  DiagnosticPhase phase("GitHub listing");
   if (!wifiConnected()) {
     lastError = "Wi-Fi not connected";
     return false;
@@ -443,8 +446,11 @@ static bool fetchExpectedSha(uint32_t id, String &sha) {
   WiFiClientSecure client;
   HTTPClient http;
   if (!openAsset(src, client, http)) return false;
-  String body = http.getString();
-  http.end();
+  String body;
+  if (!httpReadBody(http, body, 512)) {
+    lastError = "invalid or oversized checksum response";
+    return false;
+  }
   body.trim();
   int sp = body.indexOf(' ');
   sha = (sp > 0) ? body.substring(0, sp) : body;
@@ -453,6 +459,7 @@ static bool fetchExpectedSha(uint32_t id, String &sha) {
 }
 
 bool ghInstall(const String &tag) {
+  DiagnosticPhase phase("firmware install");
   lastError = "";
   if (!wifiConnected()) {
     lastError = "Wi-Fi not connected";

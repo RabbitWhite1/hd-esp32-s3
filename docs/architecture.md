@@ -1,69 +1,77 @@
 # Firmware architecture
 
-The Arduino `loop()` owns hardware sampling, rendering, web request handling, button handling, OTA,
-and all state read by the LCD. A background FreeRTOS task performs scheduled and requested network
-feed fetches so an HTTPS round trip does not freeze those foreground duties.
+The Arduino task owns hardware sampling, rendering, web requests, buttons, OTA, settings and all
+feed refreshes. Application work is deliberately sequential: a blocking HTTPS request pauses the
+UI. This avoids cross-task access to ArduinoJson settings and String data, and prevents feed TLS,
+web response buffers, SD hotplug and audio from overlapping.
 
-## Feed handoff
+## Feed refresh
 
-Each feed is split into `xFetch()` and `xCommit()`:
+`loop()` runs at most one due or forced feed per 200 ms, calls its `xUpdate()` inline, and repaints
+before returning to normal loop duties. The next feed waits until OTA, web requests, buttons and
+sampling have had another turn. Each `xUpdate()` still uses the existing Fetch + Commit snapshot
+API so an unsuccessful response can retain previous useful data. All of these APIs must be called
+on the Arduino task; they do not provide general thread safety.
 
-1. The fetch task writes a private staging value.
-2. It publishes a small atomic pending flag.
-3. The loop task calls `xCommit()`, promotes the staged value, and redraws the display.
+Repeated KEY presses and Wi-Fi reconnects coalesce through boolean force flags. Only a
+KEY-requested round arms the completion chime. Startup and scheduled refreshes remain silent.
+The speaker closes before a fetch starts and the last feed finishes before the completion chime.
 
-The producer does not replace a staged value while it is pending. This keeps the renderer on one task
-and avoids a general data mutex, including for Google Doc strings whose interior pointers are used
-during drawing.
+Do not handle web requests recursively inside a fetch, or reintroduce a background worker without
+redesigning ownership of settings, feed snapshots, Strings, SD operations and TLS allocations.
 
-## Network serialization
+## Memory and watchdogs
 
-TLS requests are intentionally sequential. Two live `WiFiClientSecure` contexts can exhaust the
-ESP32's available heap.
+The N16R8 module needs `PSRAM=opi` to initialize its 8 MB of octal RAM. The older
+`PSRAM=enabled` setting selects QSPI and left this board with zero usable external RAM.
+Verify `psram_size` after flashing; the serial boot log also flags missing PSRAM.
 
-- Background polling uses `netTryLock()` and retries later when the network is busy.
-- User-triggered web work uses `netLock()` and waits for its turn.
-- The same lock protects feed settings while web handlers change them.
+Two live TLS sessions can exhaust the board's internal heap. Feed requests run sequentially and
+release their session before parsing JSON. Feed response bodies, including Google Doc exports,
+are capped at 16 KB; oversized or incomplete responses are rejected. The UI keeps the previous
+useful data. The release checksum response is capped at 512 bytes; firmware and web assets still
+stream directly to flash or SD.
 
-The fetch task runs at most one due or forced feed per wake and releases the network lock between
-feeds. The display can therefore update one feed at a time while buttons, web requests, and OTA remain
-responsive.
+The loop has a 16 KB stack. It sleeps one tick per iteration; bounded response writes and large
+history scans also sleep periodically so idle tasks can run. Watchdogs remain enabled.
 
-```mermaid
-sequenceDiagram
-    actor User
-    participant Main as Arduino loop
-    participant Fetch as fetch task
-    participant Lock as network lock
-    participant LCD
+## Restart diagnostics
 
-    User->>Main: press KEY
-    Main->>Main: acknowledge and set force flags
-    loop one feed at a time
-        Fetch->>Lock: try lock
-        alt network available
-            Lock-->>Fetch: granted
-            Fetch->>Fetch: HTTPS fetch into staging
-            Fetch--)Main: pending flag
-            Main->>Main: commit staged result
-            Main->>LCD: redraw
-        else interactive request owns network
-            Lock-->>Fetch: retry later
-        end
-    end
-    Main->>User: completion chime
-```
+Read `http://<device>/diagnostics` after a restart. In addition to the original numeric reset reason
+and panic core dump, it reports:
 
-Repeated refresh requests coalesce through boolean force flags rather than forming an unbounded queue.
-A KEY press arms the completion chime; scheduled refreshes, startup fetches, and Wi-Fi reconnect
-refreshes remain silent.
+- `reset_reason_name`: readable reason, including brownout, panic and watchdog.
+- `refresh_mode`: `sequential`, identifying this scheduling implementation.
+- `previous_operation` and `previous_operation_started_ms`: last operation retained in RTC RAM
+  from the previous warm boot. These are breadcrumbs, not proof that the named operation caused
+  the reset. They are null after power loss or brownout; retention is not trusted in those cases.
+- `boot_count`: boots since retained state was initialized, not a lifetime total.
+- `internal_heap_free`, `internal_heap_min_free`, `internal_heap_largest_block`: internal RAM
+  headroom, excluding PSRAM.
+- `loop_stack_min_free`: minimum unused loop stack in bytes during this boot.
+- `psram_size` and `psram_free`: whether external RAM initialized and its available capacity.
+
+The breadcrumb records only fixed operation names, never URLs, tokens or cookies. It uses no SD
+or flash writes. Stored panic core dumps can predate the latest reset or firmware; interpret them
+together with the reset reason and firmware version.
+
+The 2026-10-18 investigation on hardware found reset reason 6 (task watchdog), with the
+stored panic naming `fetch` and a starved `IDLE0`. The old image's minimum free heap was
+76 bytes. A diagnostic build using the old QSPI setting reported zero PSRAM; switching
+to OPI initialized all 8 MB. With sequential refreshes and OPI RAM, startup and web/history
+checks retained over 60 KB minimum free internal heap and over 11 KB of unused loop stack.
+
+A successful compile cannot establish that an intermittent restart is fixed. Validate on the board
+with repeated refreshes, page/history loads, token relays, Wi-Fi reconnects and an extended idle run,
+checking that uptime grows and stack/internal heap headroom remain healthy. Compare USB and battery
+power if the reset reason indicates brownout.
 
 ## Source layout
 
-`hd-esp32-s3.ino` contains `setup()`, `loop()`, the screen compositor, buttons, and chimes. Backend
-features live in folders under `src/`; Arduino recursively compiles that directory. Hand-written board
-drivers are in `src/bsp/`, while `src/ExternLib/` contains vendored Espressif codec components and must
-not be edited as project source.
+`hd-esp32-s3.ino` contains `setup()`, `loop()`, the screen compositor, buttons, chimes and refresh
+scheduling. Backend features live in folders under `src/`; Arduino recursively compiles that
+directory. Hand-written board drivers are in `src/bsp/`, while `src/ExternLib/` contains vendored
+Espressif codec components and must not be edited as project source.
 
 For the module inventory, pin map, persistence details, and BSP conventions, see
-[CLAUDE.md](../CLAUDE.md).
+[AGENTS.md](../AGENTS.md).

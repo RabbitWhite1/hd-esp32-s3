@@ -9,10 +9,8 @@
 // over HTTPS and caches the two headline utilization figures for each configured
 // account. Every account has a user-facing alias; session cookies are runtime
 // settings (e.g. from the web UI), never hardcoded.
-// Split so the network half can run on the background fetch task while the
-// values the renderer reads are only ever written by the loop task:
-// claudeUsageFetch() stages a result, claudeUsageCommit() promotes it. Neither
-// needs a lock -- see the staging note in claude_usage.cpp.
+// Fetch/Commit preserves complete snapshots. All feed APIs and their settings
+// must be used only on the Arduino task; scheduled refresh calls Update inline.
 void claudeUsageFetch();    // fetch + parse into a staging slot (call when Wi-Fi is up)
 bool claudeUsageCommit();   // loop task: promote a staged result; true if it did
 void claudeUsageUpdate();   // Fetch + Commit, for callers already on the loop task

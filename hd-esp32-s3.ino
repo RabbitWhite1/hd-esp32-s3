@@ -24,8 +24,11 @@
 #include "src/asset_cache/asset_cache.h"     // assetsEnsureFresh — cache Bootstrap on SD for offline web UI
 #include "src/history/history.h"             // historyAdd/historyAddBattery — per-year CSV logging
 #include "src/ota/github_update.h"            // ghLoadCache — restore the release list from SD at boot
-#include "src/netsync/netsync.h"             // locks + version counter shared with the fetch task
-#include "src/netsync/sync_flag.h"            // atomic cross-task yes/no state
+#include "src/diagnostics/diagnostics.h"     // reset reason + retained operation breadcrumb
+
+// TLS, web rendering and configuration now share this one application task.
+// Give their deepest call paths more room than Arduino's default 8 KB.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 // ---------- RLCD SPI pins ----------
 #define RLCD_SCK_PIN 11
@@ -98,6 +101,7 @@ unsigned long bootLastChange = 0;
 // fading in/out so the transitions don't click.
 static void playNotes(const int *noteFreqs, int numNotes, int noteMs) {
   if (!codec) return;
+  DiagnosticPhase phase("chime");
   const int sampleRate = 16000;
   codec->CodecPort_SetInfo("es8311", 1, sampleRate, 2, 16);  // open playback
   codec->CodecPort_SetSpeakerVol(85);
@@ -564,75 +568,50 @@ void drawScreen() {
   u8g2->sendBuffer();
 }
 
-// ---------- background fetch task ----------
-// Every network feed used to be fetched inline from loop(), which parked the
-// whole UI for the length of four blocking HTTPS round trips: buttons went dead,
-// the web panel stopped answering, and the screen showed stale data throughout.
-// The fetches now run here; loop() keeps drawing, polling buttons and serving
-// HTTP, and repaints whenever this task commits something new.
+// ---------- sequential feed refresh ----------
+// All application work runs on the Arduino task. In particular, no worker may
+// read configDoc(), account Strings or cities[] while a web handler edits them,
+// and no TLS handshake overlaps rendering, SD hotplug, OTA or a speaker chime.
+// A fetch can pause the UI; reliability takes priority over responsiveness.
 static const uint32_t FETCH_TICK_MS = 200;
-static const uint32_t NET_TRY_MS = 50;  // background: glance at the radio, don't wait for it
-static const uint32_t FETCH_STACK = 10 * 1024;  // mbedTLS needs room; the loop task gets 8K
-// HTTPClient's response-body loop calls delay(0), which yields only to tasks at
-// the same or a higher priority. At priority 1 a sustained HTTPS response can
-// therefore starve CPU0's priority-0 idle task until its watchdog resets the
-// board. This worker is deliberately background work; at idle priority those
-// same yield points share CPU0 with IDLE0 while the loop task stays responsive.
-static const UBaseType_t FETCH_PRIORITY = tskIDLE_PRIORITY;
+static bool forceWeather = false, forceClaude = false;
+static bool forceCodex = false, forceGdoc = false;
+static bool refreshInFlight = false;
+static bool refreshChimePending = false;
 
-// Set to force a feed on the next tick, cleared only once it has actually run --
-// so a feed skipped because the web UI held the radio is simply retried.
-static SyncFlag forceWeather, forceClaude, forceCodex, forceGdoc;
-static SyncFlag refreshInFlight;
-static SyncFlag refreshChimePending;  // armed only by a KEY-requested refresh
-
-// Ask for every feed to be refreshed now. Returns immediately; the task does the
-// work. Only an explicit KEY press asks for audible completion feedback; Wi-Fi
-// reconnect refreshes and every scheduled/background update stay silent.
 void requestRefreshAll(bool chimeWhenDone = false) {
-  forceWeather.set();
-  forceClaude.set();
-  forceCodex.set();
-  forceGdoc.set();
-  refreshInFlight.set();
-  if (chimeWhenDone) refreshChimePending.set();
+  forceWeather = forceClaude = forceCodex = forceGdoc = true;
+  refreshInFlight = true;
+  if (chimeWhenDone) refreshChimePending = true;
 }
 
-// Run one feed if it is due or forced. Returns true if it actually ran, so the
-// caller can stop after one -- see fetchTask().
-static bool maybeFetch(SyncFlag &force, unsigned long &stamp, unsigned long intervalMs,
-                       void (*fn)()) {
-  // Claim only the request that already exists. A new request arriving while fn()
-  // runs sets the flag again and will be handled on a later tick.
-  bool forced = force.isSet();
-  if (!forced && millis() - stamp < intervalMs) return false;
-  if (forced) forced = force.take();
-  NetGuard net(NET_TRY_MS);
-  if (!net.ok) {
-    if (forced) force.set();
-    return false;  // the web UI is mid-TLS; try again next tick
-  }
-  fn();  // stages a result; loop() promotes it in the drain below
+static bool maybeRefresh(bool &force, unsigned long &stamp, unsigned long intervalMs,
+                         void (*update)()) {
+  if (!force && millis() - stamp < intervalMs) return false;
+  force = false;
+  update();  // Fetch + Commit together on the same task as every reader/writer
   stamp = millis();
+  drawScreen();
   return true;
 }
 
-static void fetchTask(void *) {
-  for (;;) {
-    // At most ONE feed per wake, so the network lock is released in between and
-    // an interactive TLS call (the web UI's GitHub requests) gets a turn instead
-    // of queueing behind a whole refresh round. `||` short-circuits after the
-    // first one that runs.
-    if (wifiConnected()) {
-      maybeFetch(forceClaude, lastClaudeUsage, claudeUsageIntervalMin() * 60UL * 1000UL, claudeUsageFetch) ||
-          maybeFetch(forceCodex, lastCodexUsage, codexUsageIntervalMin() * 60UL * 1000UL, codexUsageFetch) ||
-          maybeFetch(forceWeather, lastWeather, WEATHER_INTERVAL, weatherFetch) ||
-          maybeFetch(forceGdoc, lastGdoc, gdocIntervalMin() * 60UL * 1000UL, gdocFetch);
-      if (refreshInFlight.isSet() && !forceWeather.isSet() && !forceClaude.isSet() &&
-          !forceCodex.isSet() && !forceGdoc.isSet())
-        refreshInFlight.clear();
+static void refreshOneFeed() {
+  static unsigned long lastTick = 0;
+  if (!wifiConnected() || otaActive() || millis() - lastTick < FETCH_TICK_MS) return;
+  // Short-circuit after ONE feed. The next loop services OTA, web, buttons and
+  // sampling before another potentially slow request. No recursive web polling
+  // from inside a fetch: that would reintroduce overlapping state/TLS lifetimes.
+  maybeRefresh(forceClaude, lastClaudeUsage, claudeUsageIntervalMin() * 60UL * 1000UL, claudeUsageUpdate) ||
+      maybeRefresh(forceCodex, lastCodexUsage, codexUsageIntervalMin() * 60UL * 1000UL, codexUsageUpdate) ||
+      maybeRefresh(forceWeather, lastWeather, WEATHER_INTERVAL, weatherUpdateAll) ||
+      maybeRefresh(forceGdoc, lastGdoc, gdocIntervalMin() * 60UL * 1000UL, gdocUpdate);
+  lastTick = millis();  // leave a gap AFTER a slow fetch as well
+  if (refreshInFlight && !forceWeather && !forceClaude && !forceCodex && !forceGdoc) {
+    refreshInFlight = false;
+    if (refreshChimePending) {
+      refreshChimePending = false;
+      playChimeLong();
     }
-    vTaskDelay(pdMS_TO_TICKS(FETCH_TICK_MS));
   }
 }
 
@@ -641,7 +620,7 @@ void setup() {
   delay(300);
   logInfo("hd-esp32-s3 firmware %s", FW_VERSION);
 
-  netsyncBegin();  // locks must exist before anything can draw or fetch
+  diagnosticsBegin();
 
   lcd.begin(0, U8G2_R1);
   u8g2 = lcd.getU8g2();
@@ -690,9 +669,9 @@ void setup() {
   drawScreen();
 
   // Start the LAN server FIRST, before the slow/hang-prone network fetches below
-  // (asset cache, weather, Claude, gdoc), so http://esp32.local stays reachable
-  // even if one of those stalls. The page falls back to the CDN for any asset
-  // not cached yet.
+  // (asset cache, weather, Claude, gdoc). Requests are serviced when setup
+  // finishes; no recursive web handling is allowed during these operations.
+  // The page falls back to the CDN for any asset not cached yet.
   webBegin();
   drawScreen();
 
@@ -717,19 +696,13 @@ void setup() {
 
   wifiWasConnected = wifiConnected();  // seed the edge detector; boot already refreshed
 
-  // Boot fetched everything synchronously above (the screen should be complete
-  // before we reach loop()); from here on the feeds run in the background.
-  xTaskCreate(fetchTask, "fetch", FETCH_STACK, nullptr, FETCH_PRIORITY, nullptr);
+  diagnosticsSetPhase("idle");
 }
 
 // Re-read everything persisted on the SD card (call after a card is (re)mounted).
 // configBegin() must run first since the other loaders read from the config store.
 void reloadFromSd() {
-  // Re-seeding the modules rewrites state the fetch task reads -- city names,
-  // the doc URL, the API credentials. Taking the network lock the interactive
-  // way waits out any fetch in flight and keeps the task out until we are done,
-  // since it only touches that state while holding this lock.
-  NetGuard net(0);
+  DiagnosticPhase phase("SD reload");
   configBegin();
   claudeUsageLoad();
   codexUsageLoad();
@@ -764,11 +737,23 @@ void sdHotplugCheck() {
 
 
 void loop() {
-  wifiEnsureConnected();
+  {
+    DiagnosticPhase phase("WiFi reconnect");
+    wifiEnsureConnected();
+  }
   wifiLoop();   // tear down the first-time setup AP once a real network is joined
-  otaHandle();  // accept a LAN firmware push (also starts the listener once Wi-Fi is up)
-  webHandle();  // serve any pending HTTP requests (kept out of the sample gate so it stays responsive)
-  sdHotplugCheck();  // reload persisted data if the card was pulled + re-inserted
+  {
+    DiagnosticPhase phase("OTA handle");
+    otaHandle();
+  }
+  {
+    DiagnosticPhase phase("web request");
+    webHandle();
+  }
+  {
+    DiagnosticPhase phase("SD hotplug");
+    sdHotplugCheck();
+  }
 
   // Auto-refresh silently on the disconnected->connected edge (e.g. just after
   // first-time setup), so the screen fills in as soon as we're online.
@@ -786,7 +771,7 @@ void loop() {
     if (k == LOW) {
       logInfo("KEY pressed -> chime + refresh");
       playChimeShort();    // immediate press feedback
-      requestRefreshAll(true);  // arm the completion chime; the fetch task does the work
+      requestRefreshAll(true);  // arm completion feedback for the sequential round
     }
     keyPrev = k;
   }
@@ -812,26 +797,8 @@ void loop() {
 
   unsigned long now = millis();
 
-  // Drain: the fetch task stages results, this is where they become visible.
-  // Promoting on the loop task means every value drawScreen() reads was also
-  // written here, so the two threads share no mutable state and neither needs a
-  // lock. Repainting per committed feed is what makes the screen fill in one
-  // feed at a time rather than all at once at the end of a refresh.
-  static bool wasRefreshing = false;
-  bool changed = false;
-  if (claudeUsageCommit()) changed = true;
-  if (codexUsageCommit()) changed = true;
-  if (weatherCommit()) changed = true;
-  if (gdocCommit()) changed = true;
-  if (changed) drawScreen();
-
-  const bool refreshing = refreshInFlight.isSet();
-  if (wasRefreshing && !refreshing && refreshChimePending.take()) {
-    playChimeLong();  // only a user-requested refresh gets completion feedback
-  }
-  wasRefreshing = refreshing;
-
   if (now - lastSample >= SAMPLE_INTERVAL) {
+    DiagnosticPhase phase("sensor sample and history");
     lastSample = now;
     batteryUpdate();  // refresh the battery gauge alongside the temp/humidity sample
     bool gotReading = sensorOK && sensorsRead(&lastTemp, &lastHum);
@@ -851,4 +818,8 @@ void loop() {
     }
     drawScreen();
   }
+  refreshOneFeed();
+  // A real tick sleep lets the idle task run; delay(0)/yield() only hands time
+  // to tasks of equal or higher priority and can still starve the watchdog.
+  delay(1);
 }

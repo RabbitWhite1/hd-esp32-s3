@@ -149,7 +149,9 @@ static void scanRange(const char *prefix, time_t from, time_t to,
     char line[64];
     if (start > 0) fgets(line, sizeof(line), f);  // skip the partial first line
     bool done = false;
+    unsigned rows = 0;
     while (fgets(line, sizeof(line), f)) {
+      if (++rows % 64 == 0) delay(1);  // large ranges must let the idle task run
       time_t ts;
       float vals[MAX_VALS];
       int n = parseRow(line, &ts, vals, MAX_VALS);

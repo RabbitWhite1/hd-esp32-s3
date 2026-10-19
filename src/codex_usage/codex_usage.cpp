@@ -6,6 +6,8 @@
 #include "../config/config.h"  // token + refresh interval persisted in esp32.json
 #include "../logging/logging.h"
 #include "../netsync/sync_flag.h"
+#include "../http_body/http_body.h"
+#include "../diagnostics/diagnostics.h"
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
@@ -77,10 +79,8 @@ static const char *USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 static String accessToken = "";
 static time_t tokenExp = 0;  // "exp" claim of the token above (0 = unknown)
 
-// Staged handoff between the fetch task and the loop task -- see the note in
-// claude_usage.cpp. planType is a String, so it matters that only the loop task
-// ever writes the copy the renderer reads: promoting by value in Commit() means
-// codexPlanType()'s c_str() can never point at a buffer the fetch just freed.
+// Keep a complete snapshot until Commit. Fetch and Commit both run on the
+// Arduino task, along with every settings change and renderer access.
 enum FetchStatus : uint8_t {
   FETCH_NOT_RUN,
   FETCH_OK,
@@ -191,9 +191,13 @@ void codexUsageFetch() {
     return;
   }
   WiFiClientSecure client;
+  client.setHandshakeTimeout(15);
   client.setCACert(CHATGPT_ROOT_CAS);  // validate either observed chain; this request carries the token
 
   HTTPClient http;
+  http.setConnectTimeout(8000);
+  http.setTimeout(8000);
+  http.setReuse(false);
   if (!http.begin(client, USAGE_URL)) {
     logError("Codex usage: TLS begin failed (cert/clock/CA?)");
     stageFailure(FETCH_NETWORK_ERROR);
@@ -214,8 +218,11 @@ void codexUsageFetch() {
     else stageFailure(FETCH_HTTP_ERROR);
     return;
   }
-  String payload = http.getString();
-  http.end();
+  String payload;
+  if (!httpReadBody(http, payload, 16 * 1024)) {
+    stageFailure(FETCH_JSON_ERROR);
+    return;
+  }
 
   JsonDocument doc;
   if (deserializeJson(doc, payload)) {
@@ -260,6 +267,7 @@ bool codexUsageCommit() {
 // Convenience for the synchronous boot path and the web handlers, which run on
 // the loop task and want the result straight away.
 void codexUsageUpdate() {
+  DiagnosticPhase phase("Codex refresh");
   codexUsageFetch();
   codexUsageCommit();
 }

@@ -6,6 +6,8 @@
 #include "../config/config.h"  // refresh interval persisted in esp32.json
 #include "../logging/logging.h"
 #include "../netsync/sync_flag.h"
+#include "../http_body/http_body.h"
+#include "../diagnostics/diagnostics.h"
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
@@ -52,12 +54,9 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 -----END CERTIFICATE-----
 )EOF";
 
-// Fetched values are handed from the fetch task to the loop task by staging,
-// not by sharing: claudeUsageFetch() writes only `staged`, and the loop task
-// promotes it into `live` in claudeUsageCommit(). Getters read `live`, so every
-// value the renderer sees is written by the thread that reads it. `pending` is
-// the whole protocol -- producer sets it, consumer clears it, and the producer
-// never restages while it is set, so neither side needs a lock.
+// Fetch/Commit retains the previous result on failures and publishes a complete
+// batch of account readings. Both halves now run sequentially on the Arduino
+// task; the API is not safe to call concurrently with config/web/render work.
 struct Usage {
   bool ok;
   uint8_t status;
@@ -158,11 +157,15 @@ static Usage fetchAccount(const Account &account, String &renewedKey) {
   }
 
   WiFiClientSecure client;
+  client.setHandshakeTimeout(15);
   client.setCACert(ISRG_ROOT_X1);  // validate the chain: this request carries the sessionKey
 
   String url = "https://claude.ai/api/organizations/" + account.orgId + "/usage";
 
   HTTPClient http;
+  http.setConnectTimeout(8000);
+  http.setTimeout(8000);
+  http.setReuse(false);
   if (!http.begin(client, url)) {
     logError("Claude usage [%s]: TLS begin failed (cert/clock/CA?)", account.alias.c_str());
     u.status = FETCH_NETWORK_ERROR;
@@ -197,13 +200,15 @@ static Usage fetchAccount(const Account &account, String &renewedKey) {
   http.collectHeaders(responseHeaders, 1);
 
   int code = http.GET();
-  String payload = http.getString();  // error JSON/HTML is needed for classification
-
   if (http.hasHeader("Set-Cookie")) {
     String setCookie = http.header("Set-Cookie");
     String key = cookieValue(setCookie, "sessionKey");
     if (key.length() > 20 && key != account.sessionKey) renewedKey = key;
   }
+
+  // Bound even error HTML (Cloudflare can return a large challenge page).
+  String payload;
+  bool bodyOk = code > 0 && httpReadBody(http, payload, 16 * 1024);
 
   if (code != 200) {
     u.status = code < 0 ? FETCH_NETWORK_ERROR : failedStatus(code, payload);
@@ -215,7 +220,7 @@ static Usage fetchAccount(const Account &account, String &renewedKey) {
   http.end();
 
   JsonDocument doc;
-  if (deserializeJson(doc, payload)) {
+  if (!bodyOk || deserializeJson(doc, payload)) {
     logError("Claude usage [%s]: JSON parse failed", account.alias.c_str());
     u.status = FETCH_JSON_ERROR;
     return u;
@@ -241,6 +246,7 @@ void claudeUsageFetch() {
   for (int i = 0; i < stagedCount; i++) {
     stagedAlias[i] = accounts[i].alias;
     staged[i] = fetchAccount(accounts[i], stagedRenewedKey[i]);
+    delay(1);
   }
   pending.set();
 }
@@ -274,6 +280,7 @@ bool claudeUsageCommit() {
 // Convenience for the synchronous boot path and the web handlers, which run on
 // the loop task and want the result straight away.
 void claudeUsageUpdate() {
+  DiagnosticPhase phase("Claude refresh");
   claudeUsageFetch();
   claudeUsageCommit();
 }

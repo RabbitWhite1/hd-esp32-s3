@@ -28,11 +28,14 @@ components are vendored under `src/ExternLib/`.
 
 ## Compile and flash over USB
 
-The target has 16 MB flash. Enable PSRAM and use the 3 MB application partition; the default
-partition is too small for this firmware.
+The target has 16 MB flash and 8 MB **octal PSRAM**. Select `PSRAM=opi` (OPI PSRAM);
+`PSRAM=enabled` means QSPI on this Arduino target and leaves the external RAM uninitialized.
+Waveshare documents this board's [8 MB octal RAM](https://docs.waveshare.com/ESP32-ESPHome-Tutorials/Example-RLCD-Voice).
+After flashing, `/diagnostics` must report a nonzero `psram_size` (8 MB on this board).
+Use the 3 MB application partition; the default partition is too small for this firmware.
 
 ```bash
-FQBN=esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB
+FQBN=esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB
 arduino-cli compile --fqbn "$FQBN" .
 arduino-cli upload --fqbn "$FQBN" -p /dev/ttyACM0 .
 arduino-cli monitor -p /dev/ttyACM0 -c baudrate=115200

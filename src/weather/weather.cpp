@@ -6,6 +6,8 @@
 #include "../config/config.h"  // persist the configured cities in esp32.json
 #include "../logging/logging.h"
 #include "../netsync/sync_flag.h"
+#include "../http_body/http_body.h"
+#include "../diagnostics/diagnostics.h"
 #include <Arduino.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -55,12 +57,8 @@ static void initCity(City &c, const char *name, const char *label, float lat, fl
 
 // weatherSaveCities() is declared in weather.h (public, used by the web reorder).
 
-// Staged handoff between the fetch task and the loop task -- see the note in
-// claude_usage.cpp. Only the numeric forecast fields are fetched; a city's name
-// and coordinates are written by initCity() on the loop task alone. Each slot
-// records the name it was fetched for, so if the list is edited between the
-// fetch and the commit the stale result is dropped rather than landing on
-// whichever city inherited that index.
+// Parse forecasts before committing them to the visible cities. Fetch and
+// Commit run sequentially on the Arduino task, as do city edits and drawing.
 struct Forecast {
   char forName[32];
   float cur, hi, lo, wind;
@@ -74,6 +72,7 @@ static SyncFlag pending;
 static bool fetchWeather(const City &c, Forecast &f) {
   if (!wifiConnected()) return false;
   WiFiClientSecure client;
+  client.setHandshakeTimeout(15);
   client.setInsecure();
   char url[200];
   snprintf(url, sizeof(url),
@@ -83,6 +82,9 @@ static bool fetchWeather(const City &c, Forecast &f) {
            "&timezone=auto&forecast_days=1",
            c.lat, c.lon);
   HTTPClient http;
+  http.setConnectTimeout(8000);
+  http.setTimeout(8000);
+  http.setReuse(false);
   if (!http.begin(client, url)) return false;
   int code = http.GET();
   if (code != 200) {
@@ -90,8 +92,8 @@ static bool fetchWeather(const City &c, Forecast &f) {
     http.end();
     return false;
   }
-  String payload = http.getString();
-  http.end();
+  String payload;
+  if (!httpReadBody(http, payload, 16 * 1024)) return false;
   JsonDocument doc;
   if (deserializeJson(doc, payload)) return false;
   f.cur = doc["current"]["temperature_2m"] | NAN;
@@ -143,6 +145,7 @@ bool weatherCommit() {
 // Convenience for the synchronous boot path and the web handlers, which run on
 // the loop task and want the result straight away.
 void weatherUpdateAll() {
+  DiagnosticPhase phase("weather refresh");
   weatherFetch();
   weatherCommit();
 }
@@ -154,6 +157,7 @@ void weatherUpdateAll() {
 // country) to filter the candidate results. This is how the human-readable
 // city name becomes the lat/lon the forecast API needs.
 static bool geocode(const String &query, String &nameOut, String &adminOut, String &countryOut, float &latOut, float &lonOut) {
+  DiagnosticPhase phase("weather geocode");
   if (!wifiConnected()) return false;
   String q = query;
   q.trim();
@@ -180,11 +184,15 @@ static bool geocode(const String &query, String &nameOut, String &adminOut, Stri
     else enc += ch;
   }
   WiFiClientSecure client;
+  client.setHandshakeTimeout(15);
   client.setInsecure();
   // Ask for several matches so the region/country filters can disambiguate.
   String url = "https://geocoding-api.open-meteo.com/v1/search?name=" + enc +
                "&count=10&language=en&format=json";
   HTTPClient http;
+  http.setConnectTimeout(8000);
+  http.setTimeout(8000);
+  http.setReuse(false);
   if (!http.begin(client, url)) return false;
   int code = http.GET();
   if (code != 200) {
@@ -192,8 +200,8 @@ static bool geocode(const String &query, String &nameOut, String &adminOut, Stri
     http.end();
     return false;
   }
-  String payload = http.getString();
-  http.end();
+  String payload;
+  if (!httpReadBody(http, payload, 16 * 1024)) return false;
   JsonDocument doc;
   if (deserializeJson(doc, payload)) return false;
   JsonArray results = doc["results"].as<JsonArray>();

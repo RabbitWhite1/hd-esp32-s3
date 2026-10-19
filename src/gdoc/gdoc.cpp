@@ -6,6 +6,8 @@
 #include "../config/config.h"  // URL + refresh interval persisted in esp32.json
 #include "../logging/logging.h"
 #include "../netsync/sync_flag.h"
+#include "../http_body/http_body.h"
+#include "../diagnostics/diagnostics.h"
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 
@@ -31,10 +33,8 @@ static time_t asOf = 0;  // wall-clock time of the last successful fetch
 // so a fresh boot doesn't report the whole document as "new".
 static String prevLines[MAX_DOC_LINES];
 
-// Staged handoff between the fetch task and the loop task -- see the note in
-// claude_usage.cpp. gdoc is the module that makes this necessary rather than
-// merely tidy: gdocLine() returns a String's interior pointer, so the fetch must
-// never rewrite lines[] while the renderer holds one.
+// Parse a complete revision before replacing the visible text. Fetch and
+// Commit now run on the Arduino task; no renderer runs during a fetch.
 static String stagedLines[MAX_DOC_LINES];
 static int stagedCount = 0;
 static String stagedTitle;
@@ -56,7 +56,7 @@ static bool diffTrunc = false;
 // boundary at MAX_LINE_LEN bytes so a multi-byte glyph is never split.
 static String sanitize(const String &raw) {
   String out;
-  out.reserve(raw.length());
+  out.reserve(MAX_LINE_LEN);
   size_t i = 0;
   while (i < raw.length()) {
     uint8_t c = (uint8_t)raw[i];
@@ -198,10 +198,14 @@ void gdocFetch() {
   if (!wifiConnected() || docUrl.length() == 0) return;
   stagedHaveTitle = false;
   WiFiClientSecure client;
+  client.setHandshakeTimeout(15);
   client.setInsecure();  // skip cert validation (same approach as the weather fetch)
 
   String fetchUrl = docUrl + "/export?format=txt";  // export suffix added only for the fetch
   HTTPClient http;
+  http.setConnectTimeout(8000);
+  http.setTimeout(8000);
+  http.setReuse(false);
   if (!http.begin(client, fetchUrl)) return;
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);  // 307 -> googleusercontent.com
   // Browser-like UA reduces the chance of being bounced by anti-bot filtering.
@@ -233,8 +237,13 @@ void gdocFetch() {
       stagedHaveTitle = true;
     }
   }
-  String payload = http.getString();
-  http.end();
+  String payload;
+  if (!httpReadBody(http, payload, 16 * 1024)) {
+    stagedOk = false;
+    stagedLinesValid = false;  // keep the previous document on any read failure
+    pending.set();
+    return;
+  }
 
   // Strip a leading UTF-8 BOM (EF BB BF) the txt export prepends.
   if (payload.length() >= 3 && (uint8_t)payload[0] == 0xEF &&
@@ -244,9 +253,7 @@ void gdocFetch() {
   // Split on newlines, keeping blank lines (they separate paragraphs) but
   // collapsing a run of consecutive blanks into a single blank — the Google txt
   // export emits two blank lines per paragraph gap. Trailing blanks are dropped.
-  // Parse into the staging slot, never straight into lines[]: the loop task may
-  // be rendering the doc view right now, and gdocLine() hands it c_str() pointers
-  // into lines[]. Only gdocCommit(), on that same task, touches the live text.
+  // Parse into staging; keep the previous revision intact until Commit.
   stagedCount = 0;
   int start = 0;
   while (start <= (int)payload.length() && stagedCount < MAX_DOC_LINES) {
@@ -287,6 +294,7 @@ bool gdocCommit() {
 // Convenience for the synchronous boot path and the web handlers, which run on
 // the loop task and want the result straight away.
 void gdocUpdate() {
+  DiagnosticPhase phase("Google Doc refresh");
   gdocFetch();
   gdocCommit();
 }

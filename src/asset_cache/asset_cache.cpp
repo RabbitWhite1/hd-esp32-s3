@@ -5,6 +5,7 @@
 #include "../wifi_net/wifi_net.h"
 #include "../sdcard/sdcard.h"
 #include "../logging/logging.h"
+#include "../diagnostics/diagnostics.h"
 #include <WiFiClient.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -137,6 +138,7 @@ static bool downloadAsset(const CachedAsset &a) {
 }
 
 void assetsEnsureFresh() {
+  DiagnosticPhase phase("asset refresh");
   if (!sdMounted()) {
     logWarn("Asset cache: no SD card, web UI will use the CDN");
     return;

@@ -15,7 +15,7 @@
 #include "../version/version.h"      // FW_VERSION — shown next to the picker
 #include "../gdoc/gdoc.h"                  // configure the Google Doc URL from the form
 #include "../time_sync/time_sync.h"        // select primary/secondary time zones from the form
-#include "../netsync/netsync.h"           // serialise TLS against the background fetch task
+#include "../diagnostics/diagnostics.h"
 #include "../logging/logging.h"
 #include "favicon.h"                       // embedded 32x32 ICO favicon
 #include <WebServer.h>
@@ -292,11 +292,8 @@ static void handleRoot() {
 
   // Refresh the release list before starting the HTTP response. This is the
   // page's only possible TLS call and cannot safely overlap an open response on
-  // the same small heap.
-  {
-    NetGuard net(0);
-    ghRefreshIfStale(300);
-  }
+  // the same small heap. All requests now run sequentially on the loop task.
+  ghRefreshIfStale(300);
 
   ChunkedHtml html(server);
   html += "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
@@ -1109,11 +1106,8 @@ static void handleWifiSave() {
   respond(saved, saved ? "Priority order saved" : "Save failed (SD card?)");
 }
 
-// Handlers that change settings read by the fetch task take the network guard.
-// It waits out the current fetch, keeps the worker away from mutable Strings and
-// city arrays, and also serialises any TLS request the handler performs itself.
+// Settings handlers and feed updates all run sequentially on the Arduino task.
 static void handleClaude() {
-  NetGuard net(0);
   claudeUsageCommit();  // free an already-fetched batch before changing aliases
   String alias = server.hasArg("alias") ? server.arg("alias") : String("");
   String error;
@@ -1144,7 +1138,6 @@ static void handleClaude() {
 }
 
 static void handleClaudeRename() {
-  NetGuard net(0);
   claudeUsageCommit();
   int idx = server.hasArg("idx") ? server.arg("idx").toInt() : -1;
   String alias = server.hasArg("alias") ? server.arg("alias") : String("");
@@ -1170,7 +1163,6 @@ static void handleClaudeRename() {
 static void handleFirmware() {
   String action = server.hasArg("action") ? server.arg("action") : "";
   if (action == "refresh") {
-    NetGuard net(0);  // wait for the radio; the fetch task backs off for us
     bool ok = ghRefresh();
     respond(ok, ok ? ("Found " + String(ghCount()) + " release(s)")
                    : ("Could not list releases: " + String(ghError())));
@@ -1181,13 +1173,11 @@ static void handleFirmware() {
     respond(false, "Pick a release first");
     return;
   }
-  NetGuard net(0);  // hold the radio for the whole download: one TLS context at a time
   ghInstall(tag);   // reboots on success
   respond(false, "Install failed: " + String(ghError()));
 }
 
 static void handleGdoc() {
-  NetGuard net(0);
   if (!server.hasArg("url")) {
     respond(false, "No URL provided");
     return;
@@ -1243,7 +1233,6 @@ static void handleFavicon() {
 }
 
 static void handleWeatherAdd() {
-  NetGuard net(0);
   String q = server.hasArg("city") ? server.arg("city") : "";
   String resolved;
   bool ok = weatherAddCity(q, resolved);  // geocodes, appends, persists on success
@@ -1255,7 +1244,6 @@ static void handleWeatherAdd() {
 // only -> user clicks Save order). A change to the top set re-fetches the shown
 // cities so the LCD reflects it.
 static void handleWeatherEdit() {
-  NetGuard net(0);
   int idx = server.hasArg("idx") ? server.arg("idx").toInt() : -1;
   String act = server.hasArg("act") ? server.arg("act") : "";
   bool ok = true;
@@ -1276,7 +1264,6 @@ static void handleWeatherEdit() {
 // "Save order" for weather cities (mirrors handleWifiSave): apply the drag order
 // if sent, persist, then re-fetch the (possibly new) top cities.
 static void handleWeatherOrder() {
-  NetGuard net(0);
   String csv = server.hasArg("order") ? server.arg("order") : "";
   csv.trim();
   bool ok = true;
@@ -1300,7 +1287,6 @@ static void handleWeatherOrder() {
 // JSON / redirect. An unchanged token is accepted without touching the SD card,
 // so an hourly relay doesn't rewrite esp32.json 24 times a day.
 static void applyCodexToken(bool machine) {
-  NetGuard net(0);
   String tok = server.hasArg("token") ? server.arg("token") : String("");
   tok.trim();
   bool ok = true;
@@ -1492,6 +1478,10 @@ static void handleDiagnostics() {
   j += jsonEscape(FW_VERSION);
   j += "\",\"reset_reason\":";
   j += String((int)esp_reset_reason());
+  j += ",\"reset_reason_name\":\"";
+  j += diagnosticsResetReason();
+  j += "\"";
+  j += diagnosticsJson();
   j += ",\"uptime_ms\":";
   j += String(millis());
   j += ",\"heap_free\":";

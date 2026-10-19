@@ -18,7 +18,7 @@
 # nothing here captures or filters it.
 set -euo pipefail
 
-FQBN="esp32:esp32:esp32s3:PSRAM=enabled,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB"
+FQBN="esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB"
 SKETCH_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="$SKETCH_DIR/build"
 BIN="$BUILD_DIR/$(basename "$SKETCH_DIR").ino.bin"
