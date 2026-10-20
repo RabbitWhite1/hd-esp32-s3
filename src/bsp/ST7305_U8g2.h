@@ -35,6 +35,10 @@ public:
   void reset();
   void fullInit();
 
+  // Transfer a logical pixel rectangle from the retained full framebuffer.
+  // Converts U8g2 rotation, then expands to the panel's tile/address boundaries.
+  void updateRegion(int x, int y, int w, int h);
+
   U8G2 *getU8g2()
   {
     return &u8g2_wrapper;

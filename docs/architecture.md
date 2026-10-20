@@ -20,6 +20,55 @@ The speaker closes before a fetch starts and the last feed finishes before the c
 Do not handle web requests recursively inside a fetch, or reintroduce a background worker without
 redesigning ownership of settings, feed snapshots, Strings, SD operations and TLS allocations.
 
+## Display regions
+
+`src/display/region_renderer.*` provides a callback canvas and a fixed registry of up to 24
+regions. `registerScreenRegions()` in the sketch defines each rectangle, its FPS, its drawing
+callback and an optional visibility predicate. All LCD drawing, including weather primitives and
+popups, uses a `RegionCanvas`. Coordinates start at `(0, 0)` inside that region; drawing is clipped
+to its bounds. A nested `canvas.drawRegion(...)` also takes local coordinates and restores the
+parent clip, font and color when it returns.
+
+For example, after constructing the renderer with the display and transfer callback:
+
+```cpp
+screen.add({12, 38, 178, 44}, 0.1f, [](RegionCanvas &canvas) {
+  canvas.setFont(u8g2_font_6x13_tf);
+  canvas.drawStr(0, 14, "Local origin");  // screen position (12, 52)
+});
+```
+
+FPS accepts fractional values: `1` is once a second, `0.1f` once every 10 seconds, and
+`1.0f / 60` once a minute. `0` draws only when explicitly invalidated or when another damaged
+region intersects it. Current registrations use 1 FPS for the clock, footer and popups; 0.1 FPS
+for sensors, battery/SD status, documents and to-do lists; once a minute for weather and usage;
+and 0 FPS for separators. These are display rates; feed fetching and hardware sampling keep
+their own intervals.
+
+`screen.update(millis())` runs on the Arduino task. It redraws due regions, coalesces overlapping
+damage, and transfers just those areas from the retained full framebuffer. A delayed loop draws
+one current frame rather than replaying missed frames. Blocking network requests can still delay
+the display. Sensor samples and feed commits explicitly invalidate their affected rectangles;
+`drawScreen()` forces a complete redraw for startup, view changes and SD reloads. Wi-Fi and OTA
+redraw hooks explicitly invalidate their own regions while the loop is blocked.
+
+Registration order defines layering. Every visible layer intersecting damage is repainted in
+order, even if its own timer is not due, so updating beneath a popup preserves the popup. Visibility
+changes rebuild the whole frame to remove the old view or overlay. Callbacks should only draw
+cached state; they must not fetch data, mutate the registry, or assume exactly one invocation per
+scheduled frame. Registration captures must remain valid for the lifetime of the renderer.
+
+`ST7305_U8g2::updateRegion()` converts logical pixels through the configured rotation before
+calling U8g2's native-tile partial-transfer API. Transfers expand to 8-pixel tiles and the ST7305's
+12-pixel column address groups, preserving neighboring pixels from the framebuffer. The renderer
+finishes all drawing before starting any transfer. This does not change panel power mode.
+
+Run the host regression checks with `python3 tests/run-region-tests.py`. They use the installed
+U8g2 library (override its root with `U8G2_DIR`) and fake SPI/GPIO, checking local coordinates,
+nested clipping, fractional FPS, timer rollover, overlay restoration, and partial/full transfer
+equivalence for all four rotations under address and undefined-behavior sanitizers. Physical
+panel appearance and battery savings still need on-device validation.
+
 ## Memory and watchdogs
 
 The N16R8 module needs `PSRAM=opi` to initialize its 8 MB of octal RAM. The older

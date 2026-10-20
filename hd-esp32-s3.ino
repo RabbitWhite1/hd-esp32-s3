@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Zhanghan Wang
 
 #include "src/bsp/ST7305_U8g2.h"
+#include "src/display/region_renderer.h"
 #include "src/bsp/i2c_bsp.h"
 #include "src/bsp/codec_bsp.h"               // CodecPort
 #include "src/version/version.h"                 // FW_VERSION — stamped by CI
@@ -61,7 +62,9 @@ I2cMasterBus I2cbus(14, 13, 0);
 CodecPort *codec = nullptr;
 
 ST7305_U8g2 lcd(RLCD_SCK_PIN, RLCD_MOSI_PIN, RLCD_DC_PIN, RLCD_CS_PIN, RLCD_RST_PIN);
-U8G2 *u8g2 = nullptr;
+RegionRenderer screen(*lcd.getU8g2(), [](const DrawRegion &region) {
+  lcd.updateRegion(region.x, region.y, region.w, region.h);
+});
 
 const unsigned long SAMPLE_INTERVAL = 10 * 1000;
 const unsigned long SAMPLE_PRINT_INTERVAL = 10UL * 60 * 1000;  // log temp/humidity once per this span (a multiple of SAMPLE_INTERVAL)
@@ -93,6 +96,21 @@ bool wifiWasConnected = false;
 // Screen views, cycled by the BOOT button.
 enum View { VIEW_OVERVIEW = 0, VIEW_GDOC, VIEW_TODO, VIEW_COUNT };
 int currentView = VIEW_OVERVIEW;
+
+// Shared scene geometry for registration and explicit data-change redraws.
+static constexpr DrawRegion SCREEN_CLOCK = {12, 0, 260, 30};
+static constexpr DrawRegion SCREEN_STATUS = {272, 0, 120, 30};
+static constexpr DrawRegion SCREEN_SENSORS = {12, 38, 178, 44};
+static constexpr DrawRegion SCREEN_WEATHER = {12, 84, 172, 72};
+static constexpr DrawRegion SCREEN_DOC = {190, 38, 202, 130};
+static constexpr DrawRegion SCREEN_CLAUDE = {12, 174, 195, 44};
+static constexpr DrawRegion SCREEN_CODEX = {12, 218, 195, 60};
+static constexpr DrawRegion SCREEN_TODO = {207, 176, 185, 102};
+static constexpr DrawRegion SCREEN_DETAIL = {12, 36, 380, 244};
+static constexpr DrawRegion SCREEN_FOOTER = {12, 284, 380, 16};
+static constexpr DrawRegion SCREEN_DOC_POPUP = {40, 2, 320, 238};
+static constexpr DrawRegion SCREEN_OTA_POPUP = {70, 121, 260, 58};
+
 int bootPrev = HIGH;
 unsigned long bootLastChange = 0;
 
@@ -152,84 +170,75 @@ void playChimeLong() {
   playNotes(notes, 4, 140);
 }
 
-void drawThermometer(int x, int y, int h) {
+void drawThermometer(RegionCanvas &canvas, int x, int y, int h) {
   int sW = h / 6, bR = h / 6, sX = x + bR - sW / 2, sT = y, sB = y + h - 2 * bR;
-  u8g2->drawRFrame(sX, sT, sW, sB - sT, sW / 2);
-  u8g2->drawCircle(x + bR, y + h - bR, bR, U8G2_DRAW_ALL);
-  u8g2->drawDisc(x + bR, y + h - bR, bR - 2, U8G2_DRAW_ALL);
+  canvas.drawRFrame(sX, sT, sW, sB - sT, sW / 2);
+  canvas.drawCircle(x + bR, y + h - bR, bR, U8G2_DRAW_ALL);
+  canvas.drawDisc(x + bR, y + h - bR, bR - 2, U8G2_DRAW_ALL);
   int fT = sT + (sB - sT) / 2;
-  u8g2->drawBox(sX + 1, fT, sW - 2, sB - fT);
+  canvas.drawBox(sX + 1, fT, sW - 2, sB - fT);
 }
-void drawDroplet(int x, int y, int h) {
+void drawDroplet(RegionCanvas &canvas, int x, int y, int h) {
   int r = h / 3, cx = x + r, cy = y + h - r;
-  u8g2->drawDisc(cx, cy, r, U8G2_DRAW_ALL);
-  u8g2->drawTriangle(cx, y, cx - r, cy, cx + r, cy);
+  canvas.drawDisc(cx, cy, r, U8G2_DRAW_ALL);
+  canvas.drawTriangle(cx, y, cx - r, cy, cx + r, cy);
 }
 
 // Render the web-edited to-do list inside a framed box. Each item gets a small
 // checkbox (X'd + struck through when done) and is clipped to the box width.
-void drawTodoBox(int x, int y, int w, int h) {
-  u8g2->drawFrame(x, y, w, h);
-  // Same GB2312 font + drawUTF8 as the doc box, so Chinese items render here too.
-  u8g2->setFont(u8g2_font_wqy12_t_gb2312);
-  u8g2->setClipWindow(x + 1, y + 1, x + w - 1, y + h - 1);  // keep text inside the box
-  u8g2->drawUTF8(x + 6, y + 13, "To-do");
-  u8g2->drawHLine(x + 4, y + 17, w - 8);
-
-  int n = webTodoCount();
-  if (n == 0) {
-    u8g2->drawUTF8(x + 6, y + 31, "(empty)");
-    u8g2->setMaxClipWindow();
-    return;
-  }
-  const int textX = x + 18;              // text starts after the checkbox
-  const int textRight = x + w - 6;       // right edge available to the text
-  int ty = y + 31;                       // first item's text baseline
-  for (int i = 0; i < n && ty <= y + h - 3; i++) {
-    int cbx = x + 6, cby = ty - 8;
-    u8g2->drawFrame(cbx, cby, 8, 8);
-    if (webTodoDone(i)) {
-      u8g2->drawLine(cbx, cby, cbx + 7, cby + 7);
-      u8g2->drawLine(cbx + 7, cby, cbx, cby + 7);
+void drawTodoBox(RegionCanvas &canvas) {
+  canvas.drawFrame(0, 0, canvas.width(), canvas.height());
+  canvas.setFont(u8g2_font_wqy12_t_gb2312);
+  canvas.drawRegion({1, 1, (int16_t)(canvas.width() - 2), (int16_t)(canvas.height() - 2)},
+                    [](RegionCanvas &content) {
+    content.drawUTF8(5, 12, "To-do");
+    content.drawHLine(3, 16, content.width() - 6);
+    int n = webTodoCount();
+    if (n == 0) {
+      content.drawUTF8(5, 30, "(empty)");
+      return;
     }
-    // Overflow is clipped by the clip window rather than char-counted, which is
-    // unreliable with mixed half/full-width glyphs (and would cut UTF-8 mid-sequence).
-    const char *t = webTodoText(i);
-    u8g2->drawUTF8(textX, ty, t);
-    if (webTodoDone(i)) {
-      int tw = u8g2->getUTF8Width(t);
-      if (tw > textRight - textX) tw = textRight - textX;
-      if (tw > 0) u8g2->drawHLine(textX, ty - 4, tw);
+    const int textX = 17, textRight = content.width() - 5;
+    int ty = 30;
+    for (int i = 0; i < n && ty <= content.height() - 2; i++, ty += 14) {
+      const int cbx = 5, cby = ty - 8;
+      content.drawFrame(cbx, cby, 8, 8);
+      if (webTodoDone(i)) {
+        content.drawLine(cbx, cby, cbx + 7, cby + 7);
+        content.drawLine(cbx + 7, cby, cbx, cby + 7);
+      }
+      // Clip UTF-8 text rather than cutting mixed-width glyphs by byte count.
+      const char *text = webTodoText(i);
+      content.drawUTF8(textX, ty, text);
+      if (webTodoDone(i)) {
+        int tw = min(content.getUTF8Width(text), textRight - textX);
+        if (tw > 0) content.drawHLine(textX, ty - 4, tw);
+      }
     }
-    ty += 14;  // line height for the 12px GB2312 font
-  }
-  u8g2->setMaxClipWindow();  // restore the full drawing area for the rest of the UI
+  }, false);
 }
 
 // Render the fetched Google Doc lines inside a framed box. Unlike the rest of the
 // UI, this box uses a GB2312 font (ASCII + Chinese) and drawUTF8, so Chinese text
 // renders here. Overflow is clipped to the box interior, so we don't have to
 // char-count (which is unreliable with mixed half/full-width glyphs).
-void drawDocBox(int x, int y, int w, int h) {
-  u8g2->drawFrame(x, y, w, h);
-  u8g2->setFont(u8g2_font_wqy12_t_gb2312);
-  u8g2->setClipWindow(x + 1, y + 1, x + w - 1, y + h - 1);  // keep text inside the box
-
-  const char *t = gdocTitle();
-  u8g2->drawUTF8(x + 6, y + 13, (t && t[0]) ? t : "Doc");  // doc title (may be Chinese)
-  u8g2->drawHLine(x + 4, y + 17, w - 8);
-
-  int n = gdocLineCount();
-  if (n == 0) {
-    u8g2->drawUTF8(x + 6, y + 31, gdocOk() ? "(empty)" : "(no data)");
-  } else {
-    int ty = y + 31;  // first line's baseline
-    for (int i = 0; i < n && ty <= y + h - 3; i++) {
-      u8g2->drawUTF8(x + 6, ty, gdocLine(i));
-      ty += 14;  // line height for the 12px GB2312 font
+void drawDocBox(RegionCanvas &canvas) {
+  canvas.drawFrame(0, 0, canvas.width(), canvas.height());
+  canvas.setFont(u8g2_font_wqy12_t_gb2312);
+  canvas.drawRegion({1, 1, (int16_t)(canvas.width() - 2), (int16_t)(canvas.height() - 2)},
+                    [](RegionCanvas &content) {
+    const char *title = gdocTitle();
+    content.drawUTF8(5, 12, (title && title[0]) ? title : "Doc");
+    content.drawHLine(3, 16, content.width() - 6);
+    int n = gdocLineCount();
+    if (n == 0) {
+      content.drawUTF8(5, 30, gdocOk() ? "(empty)" : "(no data)");
+    } else {
+      int ty = 30;
+      for (int i = 0; i < n && ty <= content.height() - 2; i++, ty += 14)
+        content.drawUTF8(5, ty, gdocLine(i));
     }
-  }
-  u8g2->setMaxClipWindow();  // restore the full drawing area for the rest of the UI
+  }, false);
 }
 
 // Popup listing what changed in the Google Doc since the previous revision. It is
@@ -240,168 +249,196 @@ void drawDocBox(int x, int y, int w, int h) {
 // gdocDiffCount() is non-zero, and a further doc update just appends to the diff
 // already waiting there.
 // Overflowing content ends in "..." rather than being silently cut.
-void drawDocPopup() {
-  const int w = 320;
-  const int y = 2;       // hugged to the top edge: the title bar's [x] then sits
-                         // just below the button that presses it, so the two read
-                         // as one control. The bottom edge stays where it was.
-  const int bottom = 240;
-  const int h = bottom - y;
-  const int x = (DISP_W - w) / 2;
+void drawDocPopup(RegionCanvas &canvas) {
+  const int w = canvas.width();
+  const int y = 0;
+  const int h = canvas.height();
+  const int x = 0;
   const int barH = 16;
 
-  u8g2->setDrawColor(0);
-  u8g2->drawBox(x, y, w, h);  // punch a hole in the view underneath
-  u8g2->setDrawColor(1);
-  u8g2->drawFrame(x, y, w, h);
-  u8g2->drawFrame(x + 1, y + 1, w - 2, h - 2);  // double border so it reads as "on top"
-  u8g2->drawHLine(x + 1, y + barH, w - 2);
+  canvas.setDrawColor(0);
+  canvas.drawBox(x, y, w, h);  // punch a hole in the view underneath
+  canvas.setDrawColor(1);
+  canvas.drawFrame(x, y, w, h);
+  canvas.drawFrame(x + 1, y + 1, w - 2, h - 2);  // double border so it reads as "on top"
+  canvas.drawHLine(x + 1, y + barH, w - 2);
 
-  u8g2->setFont(u8g2_font_6x12_tf);
-  u8g2->drawStr(x + 6, y + 12, "Doc updated");
+  canvas.setFont(u8g2_font_6x12_tf);
+  canvas.drawStr(x + 6, y + 12, "Doc updated");
 
   // Close control: a boxed cross centered on the BOOT button's column.
   const int bs = 11;  // button box side
-  int bx = BTN_BOOT_X - bs / 2, by = y + (barH - bs) / 2;
-  u8g2->drawFrame(bx, by, bs, bs);
-  u8g2->drawLine(bx + 3, by + 3, bx + bs - 4, by + bs - 4);
-  u8g2->drawLine(bx + bs - 4, by + 3, bx + 3, by + bs - 4);
+  int bx = BTN_BOOT_X - SCREEN_DOC_POPUP.x - bs / 2, by = y + (barH - bs) / 2;
+  canvas.drawFrame(bx, by, bs, bs);
+  canvas.drawLine(bx + 3, by + 3, bx + bs - 4, by + bs - 4);
+  canvas.drawLine(bx + bs - 4, by + 3, bx + 3, by + bs - 4);
 
   // Changed lines, in the GB2312 font so Chinese renders like the Notes box does.
-  u8g2->setFont(u8g2_font_wqy12_t_gb2312);
-  u8g2->setClipWindow(x + 2, y + barH + 1, x + w - 2, y + h - 2);
-  const int lineH = 14;
-  const int firstBase = y + barH + 13;
-  int rows = (y + h - 4 - firstBase) / lineH + 1;  // baselines that fit in the box
-  int n = gdocDiffCount();
-  bool more = (n > rows) || gdocDiffTruncated();
-  int shown = more ? rows - 1 : n;  // last row is given to the "..." marker
-  int ty = firstBase;
-  for (int i = 0; i < shown; i++) {
-    u8g2->drawUTF8(x + 6, ty, gdocDiffLine(i));
-    ty += lineH;
-  }
-  if (more) u8g2->drawUTF8(x + 6, ty, "...");
-  u8g2->setMaxClipWindow();
+  canvas.setFont(u8g2_font_wqy12_t_gb2312);
+  canvas.drawRegion({2, (int16_t)(barH + 1), (int16_t)(w - 4), (int16_t)(h - barH - 3)},
+                    [](RegionCanvas &content) {
+    const int lineH = 14, firstBase = 12;
+    int rows = (content.height() - 2 - firstBase) / lineH + 1;
+    int n = gdocDiffCount();
+    bool more = (n > rows) || gdocDiffTruncated();
+    int shown = more ? rows - 1 : n;
+    int ty = firstBase;
+    for (int i = 0; i < shown; i++, ty += lineH)
+      content.drawUTF8(4, ty, gdocDiffLine(i));
+    if (more) content.drawUTF8(4, ty, "...");
+  }, false);
 }
 
 // Progress box shown while an OTA image is being received. loop() is parked inside
 // otaHandle() for the duration, so this is painted from the ota module's redraw
 // hook rather than the normal draw cadence.
-void drawOtaPopup() {
-  const int w = 260, h = 58;
-  const int x = (DISP_W - w) / 2, y = (DISP_H - h) / 2;
-  u8g2->setDrawColor(0);
-  u8g2->drawBox(x, y, w, h);
-  u8g2->setDrawColor(1);
-  u8g2->drawFrame(x, y, w, h);
-  u8g2->drawFrame(x + 1, y + 1, w - 2, h - 2);
-  u8g2->setFont(u8g2_font_6x12_tf);
-  u8g2->drawStr(x + 10, y + 20, otaStatus());
-  drawUsageBar(x + 10, y + 32, w - 20, "OTA", (float)otaPercent());
+void drawOtaPopup(RegionCanvas &canvas) {
+  const int w = canvas.width(), h = canvas.height();
+  const int x = 0, y = 0;
+  canvas.setDrawColor(0);
+  canvas.drawBox(x, y, w, h);
+  canvas.setDrawColor(1);
+  canvas.drawFrame(x, y, w, h);
+  canvas.drawFrame(x + 1, y + 1, w - 2, h - 2);
+  canvas.setFont(u8g2_font_6x12_tf);
+  canvas.drawStr(x + 10, y + 20, otaStatus());
+  drawUsageBar(canvas, x + 10, y + 32, w - 20, "OTA", (float)otaPercent());
 }
 
 // A labeled 0-100% utilization bar: "<label> [===    ] NN%", drawn from (x, y).
-void drawUsageBar(int x, int y, int w, const char *label, float pct) {
-  u8g2->setFont(u8g2_font_6x10_tf);
-  u8g2->drawStr(x, y + 8, label);
+void drawUsageBar(RegionCanvas &canvas, int x, int y, int w, const char *label, float pct) {
+  canvas.setFont(u8g2_font_6x10_tf);
+  canvas.drawStr(x, y + 8, label);
   int barH = 8;
   int barX = x + 28;
   int pctW = 36;  // room for the trailing "NN%"
   int barW = (x + w) - pctW - barX;
   if (barW < 8) barW = 8;
-  u8g2->drawRFrame(barX, y, barW, barH, barH / 2);
+  canvas.drawRFrame(barX, y, barW, barH, barH / 2);
   if (!isnan(pct)) {
     float f = pct / 100.0f;
     if (f < 0) f = 0;
     if (f > 1) f = 1;
     int fillW = (int)(f * (barW - 2));
-    if (fillW > 0) u8g2->drawBox(barX + 1, y + 1, fillW, barH - 2);
+    if (fillW > 0) canvas.drawBox(barX + 1, y + 1, fillW, barH - 2);
     char s[8];
     snprintf(s, sizeof(s), "%.0f%%", pct);
-    u8g2->drawStr(barX + barW + 6, y + 8, s);
+    canvas.drawStr(barX + barW + 6, y + 8, s);
   } else {
-    u8g2->drawStr(barX + barW + 6, y + 8, "--");
+    canvas.drawStr(barX + barW + 6, y + 8, "--");
   }
 }
 
 // A usage section heading: "<Title>  As of yyyy-mm-dd hh:mm" on one baseline, the
 // timestamp in a smaller font right after the title (or "never updated" before the
 // first successful fetch).
-void drawUsageHeading(int x, int y, const char *title, time_t asOf) {
-  u8g2->setFont(u8g2_font_6x12_tf);
-  u8g2->drawStr(x, y, title);
-  int titleW = u8g2->getStrWidth(title);  // measure while the title font is active
-  u8g2->setFont(u8g2_font_5x7_tf);
+void drawUsageHeading(RegionCanvas &canvas, int x, int y, const char *title, time_t asOf) {
+  canvas.setFont(u8g2_font_6x12_tf);
+  canvas.drawStr(x, y, title);
+  int titleW = canvas.getStrWidth(title);  // measure while the title font is active
+  canvas.setFont(u8g2_font_5x7_tf);
   if (asOf > 0) {
     struct tm asOfTm;
     localtime_r(&asOf, &asOfTm);
     char asOfStr[28];
     strftime(asOfStr, sizeof(asOfStr), "As of %Y-%m-%d %H:%M", &asOfTm);
-    u8g2->drawStr(x + titleW + 6, y, asOfStr);
+    canvas.drawStr(x + titleW + 6, y, asOfStr);
   } else {
-    u8g2->drawStr(x + titleW + 6, y, "never updated");
+    canvas.drawStr(x + titleW + 6, y, "never updated");
   }
 }
 
-// Overview view: temp/humidity row, weather rows, the Notes box, Claude usage, and
-// the to-do box — the original composited layout between the header and footer.
-void drawOverview(int mx, int lineW) {
+// A small lightning bolt (two interlocking filled triangles) drawn via XOR so it
+// stays visible over either the filled or empty part of the battery glyph.
+static void drawBolt(RegionCanvas &canvas, int cx, int y0) {
+  canvas.setDrawColor(2);  // XOR
+  canvas.drawTriangle(cx + 1, y0, cx - 2, y0 + 5, cx + 1, y0 + 5);
+  canvas.drawTriangle(cx - 1, y0 + 9, cx + 2, y0 + 4, cx - 1, y0 + 4);
+  canvas.setDrawColor(1);
+}
+
+// Battery indicator: a battery glyph filled proportionally to charge (held SoC
+// while charging), the percentage just to its left, the realtime terminal
+// voltage further left, and a bolt over the glyph while charging. rightX is the
+// right edge of the glyph.
+int drawBattery(RegionCanvas &canvas, int rightX, int topY) {
+  const int bw = 22, bh = 11, nub = 2;  // body width/height + positive-terminal nub
+  int bx = rightX - nub - bw;
+  int pct = batteryPercent();
+  bool chg = batteryCharging();
+  canvas.drawFrame(bx, topY, bw, bh);
+  canvas.drawBox(bx + bw, topY + (bh - 4) / 2, nub, 4);
+  if (pct >= 0) {
+    int fw = (bw - 4) * pct / 100;
+    if (fw > 0) canvas.drawBox(bx + 2, topY + 2, fw, bh - 4);
+  }
+  if (chg) drawBolt(canvas, bx + bw / 2, topY + 1);
+
+  canvas.setFont(u8g2_font_6x10_tf);
+  int baseY = topY + bh - 1;
+
+  // percentage just left of the glyph
+  char s[8];
+  if (pct >= 0) snprintf(s, sizeof(s), "%d%%", pct);
+  else snprintf(s, sizeof(s), "--%%");
+  int sx = bx - 4 - canvas.getStrWidth(s);
+  canvas.drawStr(sx, baseY, s);
+
+  // realtime terminal voltage, always shown, further left
+  char v[10];
+  if (!isnan(batteryVoltage())) snprintf(v, sizeof(v), "%.2fV", batteryVoltage());
+  else snprintf(v, sizeof(v), "--V");
+  int vx = sx - 5 - canvas.getStrWidth(v);
+  canvas.drawStr(vx, baseY, v);
+  return vx;  // leftmost x drawn, so the caller can place an icon to the left
+}
+
+// Small SD-card glyph at top-left (x,y): a chamfered-corner body with contact
+// pins. When the card is absent it's crossed out with an X.
+void drawSdcardIcon(RegionCanvas &canvas, int x, int y, bool present) {
+  const int w = 9, h = 12, c = 3;  // body width/height + top-right chamfer
+  canvas.drawLine(x, y, x + w - c, y);          // top edge up to the chamfer
+  canvas.drawLine(x + w - c, y, x + w, y + c);  // chamfered corner
+  canvas.drawVLine(x + w, y + c, h - c + 1);    // right edge
+  canvas.drawHLine(x, y + h, w + 1);            // bottom edge
+  canvas.drawVLine(x, y, h);                    // left edge
+  for (int i = 0; i < 3; i++) canvas.drawVLine(x + 2 + i * 2, y + 2, 2);  // contact pins
+  if (!present) {  // cross it out to mean "no card"
+    canvas.drawLine(x, y, x + w, y + h);
+    canvas.drawLine(x + w, y, x, y + h);
+  }
+}
+
+void drawSensorSection(RegionCanvas &canvas) {
+  const int mx = 0;
   char buf[40];
 
   // Temperature + humidity on one row in the upper-left under the date:
   // thermometer + value on the left, droplet + value on the right. Each icon is
   // offset by its own bulb radius so it sits centered over its column.
-  const int icoH = 22, iconY = 46;    // ~80% icon, pulled up to keep the temp/humi band tight
+  const int icoH = 22, iconY = 8;    // ~80% icon, pulled up to keep the temp/humi band tight
   const int tempCx = mx + 14;         // thermometer column center
   const int humiCx = mx + 14 + 90;    // droplet column center, 90 px to the right
   const int textBase = iconY + icoH;  // value baseline at the icon bottom
-  u8g2->setFont(u8g2_font_helvB12_tf);
+  canvas.setFont(u8g2_font_helvB12_tf);
 
-  drawThermometer(tempCx - icoH / 6, iconY, icoH);
+  drawThermometer(canvas, tempCx - icoH / 6, iconY, icoH);
   if (sensorOK && !isnan(lastTemp)) snprintf(buf, sizeof(buf), "%.1f C", lastTemp);
   else snprintf(buf, sizeof(buf), "-- C");
-  u8g2->drawStr(tempCx + 19, textBase, buf);
+  canvas.drawStr(tempCx + 19, textBase, buf);
 
-  drawDroplet(humiCx - icoH / 3, iconY, icoH);
+  drawDroplet(canvas, humiCx - icoH / 3, iconY, icoH);
   if (sensorOK && !isnan(lastHum)) snprintf(buf, sizeof(buf), "%.1f %%", lastHum);
   else snprintf(buf, sizeof(buf), "-- %%");
-  u8g2->drawStr(humiCx + 19, textBase, buf);
+  canvas.drawStr(humiCx + 19, textBase, buf);
+}
 
-  // Google Doc box to the right of the temp/humidity column.
-  drawDocBox(190, 38, DISP_W - 190 - 8, 130);
-
-  // Separator under the temp/humidity column — left column only, clear of the to-do box.
-  // Pulled up so temp/humi stays compact and the weather rows below get more room.
-  u8g2->drawHLine(mx, 82, 172);
-
-  // Weather: one horizontal temperature-gauge row per city, started higher and
-  // spaced wider to fill the larger band down to the y=172 divider.
-  int wy = 90;
-  int shown = weatherCityCount() < weatherShownMax() ? weatherCityCount() : weatherShownMax();
-  int nameW = weatherNameColWidth(cities, shown);  // align every gauge to the longest name
-  for (int i = 0; i < shown; i++) {
-    drawWeatherRow(mx, wy, 172, cities[i], nameW);
-    wy += 36;
-  }
-
-  // Divider below the main content (weather column + to-do box).
-  u8g2->drawHLine(mx, 172, lineW);
-
-  // The region below the second divider is split in two: Claude usage on the left
-  // half, the Google Doc "Notes" box on the right half.
-  const int halfGap = 10;
-  const int halfW = (lineW - halfGap) / 2;
-  const int rightX = mx + halfW + halfGap;
-
-  // Claude usage, then Codex usage, stacked in the left half. Each is a heading
-  // row (title + fetch time) above a mascot with its gauges to the right. Both
-  // gauge columns start after the widest icon so they line up with each other.
-  const int iconGap = 6;
-  const int iconSlotW = CLAWD_ICON_W;  // widest of the two marks
-  const int gaugeX = mx + iconSlotW + iconGap;
-  const int gaugeW = halfW - (iconSlotW + iconGap);
-
+void drawClaudeSection(RegionCanvas &canvas) {
+  // The heading can use the 10px column gap; gauges keep their original width.
+  const int mx = 0, halfW = canvas.width() - 10;
+  const int iconGap = 6, iconSlotW = CLAWD_ICON_W;
+  const int gaugeX = iconSlotW + iconGap;
+  const int gaugeW = halfW - gaugeX;
   // The first (web-pinned) Claude account supplies the LCD gauges. Its alias in
   // the heading identifies which stored key the pair belongs to without ever
   // exposing the key itself. The mascot already identifies the service, so the
@@ -412,160 +449,112 @@ void drawOverview(int mx, int lineW) {
     snprintf(claudeTitle, sizeof(claudeTitle), "%.12s", claudeUsageAlias(claudeIdx).c_str());
   else
     snprintf(claudeTitle, sizeof(claudeTitle), "Claude Usage");
-  drawUsageHeading(mx, 184, claudeTitle, claudeUsageAsOf(claudeIdx));
-  u8g2->drawXBMP(mx, 202 - CLAWD_ICON_H / 2, CLAWD_ICON_W, CLAWD_ICON_H, clawd_icon_bits);
+  drawUsageHeading(canvas, mx, 10, claudeTitle, claudeUsageAsOf(claudeIdx));
+  canvas.drawXBMP(mx, 28 - CLAWD_ICON_H / 2, CLAWD_ICON_W, CLAWD_ICON_H, clawd_icon_bits);
   if (claudeIdx >= 0 && !claudeUsageOk(claudeIdx) &&
       isnan(claudeFiveHour(claudeIdx)) && isnan(claudeSevenDay(claudeIdx))) {
-    u8g2->setFont(u8g2_font_5x7_tf);
-    u8g2->drawStr(gaugeX, 202, claudeUsageStatus(claudeIdx));
+    canvas.setFont(u8g2_font_5x7_tf);
+    canvas.drawStr(gaugeX, 28, claudeUsageStatus(claudeIdx));
   } else {
     // A failed refresh keeps the last successful figures visible; the heading's
     // timestamp makes their age explicit while the web UI shows the fetch error.
-    drawUsageBar(gaugeX, 190, gaugeW, "5h", claudeFiveHour(claudeIdx));
-    drawUsageBar(gaugeX, 206, gaugeW, "7d", claudeSevenDay(claudeIdx));
+    drawUsageBar(canvas, gaugeX, 16, gaugeW, "5h", claudeFiveHour(claudeIdx));
+    drawUsageBar(canvas, gaugeX, 32, gaugeW, "7d", claudeSevenDay(claudeIdx));
   }
+}
 
+void drawCodexSection(RegionCanvas &canvas) {
+  const int mx = 0, halfW = canvas.width() - 10;
+  const int iconGap = 6, iconSlotW = CLAWD_ICON_W;
+  const int gaugeX = iconSlotW + iconGap;
+  const int gaugeW = halfW - gaugeX;
   // Codex reports its windows generically (their lengths vary by plan, and Plus
   // has no secondary one), so the labels come from the reported window lengths;
   // with a single window its gauge is centred on the icon instead of paired.
   // Two spaces: 6x12 is fixed-width, so the extra cell makes up for "Codex" being
   // a character shorter than "Claude" and lines both "Usage" words up.
-  drawUsageHeading(mx, 230, "Codex  Usage", codexUsageAsOf());
-  u8g2->drawXBMP(mx + (iconSlotW - CODEX_ICON_W) / 2, 248 - CODEX_ICON_H / 2, CODEX_ICON_W,
+  drawUsageHeading(canvas, mx, 12, "Codex  Usage", codexUsageAsOf());
+  canvas.drawXBMP(mx + (iconSlotW - CODEX_ICON_W) / 2, 30 - CODEX_ICON_H / 2, CODEX_ICON_W,
                  CODEX_ICON_H, codex_icon_bits);
   if (!codexUsageHasToken() || codexTokenExpired()) {
     // The token is relayed in by the machine running the Codex CLI, so say which
     // half of that is missing rather than silently drawing empty gauges -- and
     // name the README section that explains how to set the relay up.
-    u8g2->setFont(u8g2_font_5x7_tf);
-    u8g2->drawStr(gaugeX, 245, codexUsageHasToken() ? "access token expired"
+    canvas.setFont(u8g2_font_5x7_tf);
+    canvas.drawStr(gaugeX, 27, codexUsageHasToken() ? "access token expired"
                                                     : "no access token relayed yet");
-    u8g2->drawStr(gaugeX, 256, "see README: Codex usage relay");
+    canvas.drawStr(gaugeX, 38, "see README: Codex usage relay");
   } else if (!codexUsageOk() && isnan(codexPrimaryPercent()) &&
              isnan(codexSecondaryPercent())) {
-    u8g2->setFont(u8g2_font_5x7_tf);
-    u8g2->drawStr(gaugeX, 248, codexUsageStatus());
+    canvas.setFont(u8g2_font_5x7_tf);
+    canvas.drawStr(gaugeX, 30, codexUsageStatus());
   } else if (codexSecondaryWindowMin() > 0) {
-    drawUsageBar(gaugeX, 236, gaugeW, codexPrimaryLabel(), codexPrimaryPercent());
-    drawUsageBar(gaugeX, 252, gaugeW, codexSecondaryLabel(), codexSecondaryPercent());
+    drawUsageBar(canvas, gaugeX, 18, gaugeW, codexPrimaryLabel(), codexPrimaryPercent());
+    drawUsageBar(canvas, gaugeX, 34, gaugeW, codexSecondaryLabel(), codexSecondaryPercent());
   } else {
-    drawUsageBar(gaugeX, 244, gaugeW, codexPrimaryLabel(), codexPrimaryPercent());
+    drawUsageBar(canvas, gaugeX, 26, gaugeW, codexPrimaryLabel(), codexPrimaryPercent());
   }
-
-  // To-do list (right half), in a framed box.
-  drawTodoBox(rightX, 176, mx + lineW - rightX, 102);
 }
 
-// A small lightning bolt (two interlocking filled triangles) drawn via XOR so it
-// stays visible over either the filled or empty part of the battery glyph.
-static void drawBolt(int cx, int y0) {
-  u8g2->setDrawColor(2);  // XOR
-  u8g2->drawTriangle(cx + 1, y0, cx - 2, y0 + 5, cx + 1, y0 + 5);
-  u8g2->drawTriangle(cx - 1, y0 + 9, cx + 2, y0 + 4, cx - 1, y0 + 4);
-  u8g2->setDrawColor(1);
-}
-
-// Battery indicator: a battery glyph filled proportionally to charge (held SoC
-// while charging), the percentage just to its left, the realtime terminal
-// voltage further left, and a bolt over the glyph while charging. rightX is the
-// right edge of the glyph.
-int drawBattery(int rightX, int topY) {
-  const int bw = 22, bh = 11, nub = 2;  // body width/height + positive-terminal nub
-  int bx = rightX - nub - bw;
-  int pct = batteryPercent();
-  bool chg = batteryCharging();
-  u8g2->drawFrame(bx, topY, bw, bh);
-  u8g2->drawBox(bx + bw, topY + (bh - 4) / 2, nub, 4);
-  if (pct >= 0) {
-    int fw = (bw - 4) * pct / 100;
-    if (fw > 0) u8g2->drawBox(bx + 2, topY + 2, fw, bh - 4);
+// Register back-to-front. Rates are in frames/second; 0 is event-only.
+// Feed completion, view switches and redraw hooks may explicitly force a frame.
+void registerScreenRegions() {
+  auto overview = [] { return currentView == VIEW_OVERVIEW; };
+  bool ok = true;
+  ok &= screen.add({0, 0, DISP_W, DISP_H}, 0, [](RegionCanvas &canvas) {
+    canvas.drawHLine(12, 30, 380);
+    canvas.drawHLine(12, 283, 380);
+    if (currentView == VIEW_OVERVIEW) {
+      canvas.drawHLine(12, 82, 172);
+      canvas.drawHLine(12, 172, 380);
+    }
+  });
+  ok &= screen.add(SCREEN_CLOCK, 1, [](RegionCanvas &canvas) {
+    char buf[80];
+    canvas.setFont(u8g2_font_6x13_tf);
+    canvas.drawStr(0, 24, timeFormatDateTime(buf, sizeof(buf)) ? buf : "Syncing time...");
+  });
+  ok &= screen.add(SCREEN_STATUS, 0.1f, [](RegionCanvas &canvas) {
+    int left = drawBattery(canvas, canvas.width(), 12);
+    drawSdcardIcon(canvas, left - 15, 12, sdMounted());
+  });
+  ok &= screen.add(SCREEN_SENSORS, 0.1f, drawSensorSection, overview);
+  for (int row = 0; row < 2; ++row) {
+    ok &= screen.add({SCREEN_WEATHER.x, (int16_t)(SCREEN_WEATHER.y + row * 36), SCREEN_WEATHER.w, 36}, 1.0f / 60,
+                     [row](RegionCanvas &canvas) {
+      int shown = min(weatherCityCount(), weatherShownMax());
+      if (row < shown)
+        drawWeatherRow(canvas, 0, 6, canvas.width(), cities[row], weatherNameColWidth(cities, shown));
+    }, overview);
   }
-  if (chg) drawBolt(bx + bw / 2, topY + 1);
-
-  u8g2->setFont(u8g2_font_6x10_tf);
-  int baseY = topY + bh - 1;
-
-  // percentage just left of the glyph
-  char s[8];
-  if (pct >= 0) snprintf(s, sizeof(s), "%d%%", pct);
-  else snprintf(s, sizeof(s), "--%%");
-  int sx = bx - 4 - u8g2->getStrWidth(s);
-  u8g2->drawStr(sx, baseY, s);
-
-  // realtime terminal voltage, always shown, further left
-  char v[10];
-  if (!isnan(batteryVoltage())) snprintf(v, sizeof(v), "%.2fV", batteryVoltage());
-  else snprintf(v, sizeof(v), "--V");
-  int vx = sx - 5 - u8g2->getStrWidth(v);
-  u8g2->drawStr(vx, baseY, v);
-  return vx;  // leftmost x drawn, so the caller can place an icon to the left
-}
-
-// Small SD-card glyph at top-left (x,y): a chamfered-corner body with contact
-// pins. When the card is absent it's crossed out with an X.
-void drawSdcardIcon(int x, int y, bool present) {
-  const int w = 9, h = 12, c = 3;  // body width/height + top-right chamfer
-  u8g2->drawLine(x, y, x + w - c, y);          // top edge up to the chamfer
-  u8g2->drawLine(x + w - c, y, x + w, y + c);  // chamfered corner
-  u8g2->drawVLine(x + w, y + c, h - c + 1);    // right edge
-  u8g2->drawHLine(x, y + h, w + 1);            // bottom edge
-  u8g2->drawVLine(x, y, h);                    // left edge
-  for (int i = 0; i < 3; i++) u8g2->drawVLine(x + 2 + i * 2, y + 2, 2);  // contact pins
-  if (!present) {  // cross it out to mean "no card"
-    u8g2->drawLine(x, y, x + w, y + h);
-    u8g2->drawLine(x + w, y, x, y + h);
-  }
+  ok &= screen.add(SCREEN_DOC, 0.1f, drawDocBox, overview);
+  ok &= screen.add(SCREEN_CLAUDE, 1.0f / 60, drawClaudeSection, overview);
+  ok &= screen.add(SCREEN_CODEX, 1.0f / 60, drawCodexSection, overview);
+  ok &= screen.add(SCREEN_TODO, 0.1f, drawTodoBox, overview);
+  ok &= screen.add(SCREEN_DETAIL, 0.1f, drawDocBox, [] { return currentView == VIEW_GDOC; });
+  ok &= screen.add(SCREEN_DETAIL, 0.1f, drawTodoBox, [] { return currentView == VIEW_TODO; });
+  ok &= screen.add(SCREEN_FOOTER, 1, [](RegionCanvas &canvas) {
+    char buf[160];
+    canvas.setFont(u8g2_font_5x7_tf);
+    if (wifiConnected()) {
+      snprintf(buf, sizeof(buf), "SSID: %s    IP: %s    mDNS: %s.local", wifiSSID(), wifiIP().c_str(), wifiHostname());
+      canvas.drawStr(0, 10, buf);
+    } else canvas.drawStr(0, 10, wifiStatus()[0] ? wifiStatus() : "WiFi: disconnected");
+    int fwW = canvas.getStrWidth(FW_VERSION);
+    canvas.setDrawColor(0);
+    canvas.drawBox(canvas.width() - fwW - 3, 3, fwW + 3, 9);
+    canvas.setDrawColor(1);
+    canvas.drawStr(canvas.width() - fwW, 10, FW_VERSION);
+  });
+  ok &= screen.add(SCREEN_DOC_POPUP, 1, drawDocPopup,
+                   [] { return !otaActive() && gdocDiffCount() > 0; });
+  ok &= screen.add(SCREEN_OTA_POPUP, 1, drawOtaPopup, [] { return otaActive(); });
+  if (!ok) logError("Screen region registration failed");
 }
 
 void drawScreen() {
-  u8g2->clearBuffer();
-  u8g2->setDrawColor(1);
-  char buf[80];
-  const int mx = 12;                  // left margin, pulled toward the left edge
-  const int lineW = DISP_W - 8 - mx;  // full-width lines run from mx to the to-do box's right edge
-
-  u8g2->setFont(u8g2_font_6x13_tf);
-  if (timeFormatDateTime(buf, sizeof(buf))) u8g2->drawStr(mx, 24, buf);
-  else u8g2->drawStr(mx, 24, "Syncing time...");
-  int battLeft = drawBattery(DISP_W - 8, 12);  // top-right corner, above the header divider
-  drawSdcardIcon(battLeft - 6 - 9, 12, sdMounted());  // SD status just left of the voltage
-  u8g2->drawHLine(mx, 30, lineW);
-
-  // Body depends on the selected view (cycled by the BOOT button). The gdoc/to-do
-  // views fill the whole band between the date header and the Wi-Fi footer.
-  if (currentView == VIEW_GDOC) {
-    drawDocBox(mx, 36, lineW, 244);
-  } else if (currentView == VIEW_TODO) {
-    drawTodoBox(mx, 36, lineW, 244);
-  } else {
-    drawOverview(mx, lineW);
-  }
-
-  // Wi-Fi footer pinned to the bottom, with a divider right above it.
-  u8g2->drawHLine(mx, 283, lineW);
-  u8g2->setFont(u8g2_font_5x7_tf);
-  if (wifiConnected()) {
-    snprintf(buf, sizeof(buf), "SSID: %s    IP: %s    mDNS: %s.local", wifiSSID(), wifiIP().c_str(), wifiHostname());
-    u8g2->drawStr(mx, 294, buf);
-  } else if (wifiStatus()[0]) {
-    u8g2->drawStr(mx, 294, wifiStatus());  // e.g. "Trying <ssid>" while wifiBegin() iterates
-  } else u8g2->drawStr(mx, 294, "WiFi: disconnected");
-
-  // Firmware version, right-aligned on the same footer row: "dev" for a locally
-  // built image, the CI stamp (tag or main-<sha>) otherwise. Drawn last so it
-  // wins if a long SSID/IP line would otherwise reach this far.
-  int fwW = u8g2->getStrWidth(FW_VERSION);
-  u8g2->setDrawColor(0);
-  u8g2->drawBox(mx + lineW - fwW - 3, 287, fwW + 3, 9);  // clear a slot for it
-  u8g2->setDrawColor(1);
-  u8g2->drawStr(mx + lineW - fwW, 294, FW_VERSION);
-
-  // Popups go last so they overlay the view they interrupt; an in-flight firmware
-  // update outranks the doc diff, which will still be waiting afterwards.
-  if (otaActive()) drawOtaPopup();
-  else if (gdocDiffCount() > 0) drawDocPopup();
-
-  u8g2->sendBuffer();
+  screen.invalidate();
+  screen.update(millis());
 }
 
 // ---------- sequential feed refresh ----------
@@ -586,12 +575,15 @@ void requestRefreshAll(bool chimeWhenDone = false) {
 }
 
 static bool maybeRefresh(bool &force, unsigned long &stamp, unsigned long intervalMs,
-                         void (*update)()) {
+                         void (*update)(), const DrawRegion &region) {
   if (!force && millis() - stamp < intervalMs) return false;
   force = false;
   update();  // Fetch + Commit together on the same task as every reader/writer
   stamp = millis();
-  drawScreen();
+  screen.invalidate(region);
+  if (update == gdocUpdate && gdocDiffCount() > 0)
+    screen.invalidate(SCREEN_DOC_POPUP);
+  screen.update(millis());
   return true;
 }
 
@@ -601,10 +593,19 @@ static void refreshOneFeed() {
   // Short-circuit after ONE feed. The next loop services OTA, web, buttons and
   // sampling before another potentially slow request. No recursive web polling
   // from inside a fetch: that would reintroduce overlapping state/TLS lifetimes.
-  maybeRefresh(forceClaude, lastClaudeUsage, claudeUsageIntervalMin() * 60UL * 1000UL, claudeUsageUpdate) ||
-      maybeRefresh(forceCodex, lastCodexUsage, codexUsageIntervalMin() * 60UL * 1000UL, codexUsageUpdate) ||
-      maybeRefresh(forceWeather, lastWeather, WEATHER_INTERVAL, weatherUpdateAll) ||
-      maybeRefresh(forceGdoc, lastGdoc, gdocIntervalMin() * 60UL * 1000UL, gdocUpdate);
+  // Hidden feed panels need no transfer; their next visibility change rebuilds
+  // them. Google Doc changes can also change popup visibility during update().
+  const DrawRegion hidden = {0, 0, 0, 0};
+  const bool overview = currentView == VIEW_OVERVIEW;
+  const DrawRegion docRegion = currentView == VIEW_TODO ? hidden :
+      (overview ? SCREEN_DOC : SCREEN_DETAIL);
+  maybeRefresh(forceClaude, lastClaudeUsage, claudeUsageIntervalMin() * 60UL * 1000UL,
+               claudeUsageUpdate, overview ? SCREEN_CLAUDE : hidden) ||
+      maybeRefresh(forceCodex, lastCodexUsage, codexUsageIntervalMin() * 60UL * 1000UL,
+                   codexUsageUpdate, overview ? SCREEN_CODEX : hidden) ||
+      maybeRefresh(forceWeather, lastWeather, WEATHER_INTERVAL, weatherUpdateAll,
+                   overview ? SCREEN_WEATHER : hidden) ||
+      maybeRefresh(forceGdoc, lastGdoc, gdocIntervalMin() * 60UL * 1000UL, gdocUpdate, docRegion);
   lastTick = millis();  // leave a gap AFTER a slow fetch as well
   if (refreshInFlight && !forceWeather && !forceClaude && !forceCodex && !forceGdoc) {
     refreshInFlight = false;
@@ -623,7 +624,7 @@ void setup() {
   diagnosticsBegin();
 
   lcd.begin(0, U8G2_R1);
-  u8g2 = lcd.getU8g2();
+  registerScreenRegions();
 
   pinMode(KEY_PIN, INPUT_PULLUP);
   pinMode(BOOT_PIN, INPUT_PULLUP);  // BOOT button cycles the on-screen view
@@ -661,9 +662,15 @@ void setup() {
   weatherLoadCities();  // restore the configured weather cities before the first weatherUpdateAll()
 
   drawScreen();
-  wifiSetRedrawHook(drawScreen);  // let wifiBegin() show "Trying <ssid>" on the footer
+  wifiSetRedrawHook([] {  // show "Trying <ssid>" while wifiBegin() blocks
+    screen.invalidate(SCREEN_FOOTER);
+    screen.update(millis());
+  });
   wifiBegin();
-  otaSetRedrawHook(drawScreen);  // let the OTA progress box paint while loop() is parked
+  otaSetRedrawHook([] {  // paint OTA progress while loop() is parked
+    screen.invalidate(SCREEN_OTA_POPUP);
+    screen.update(millis());
+  });
   otaBegin();                    // listen for `arduino-cli upload -p esp32.local` pushes
   timeBegin();
   drawScreen();
@@ -816,8 +823,10 @@ void loop() {
       // the SHTC3 never answers.
       historyAddBattery(ts, batteryVoltage(), batteryPercent(), batteryCharging());
     }
-    drawScreen();
+    screen.invalidate(SCREEN_STATUS);
+    if (currentView == VIEW_OVERVIEW) screen.invalidate(SCREEN_SENSORS);
   }
+  screen.update(millis());
   refreshOneFeed();
   // A real tick sleep lets the idle task run; delay(0)/yield() only hands time
   // to tasks of equal or higher priority and can still starve the watchdog.

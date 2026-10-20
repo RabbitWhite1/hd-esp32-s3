@@ -70,7 +70,7 @@ void otaBegin() {
   });
   ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
     percent = total ? (int)((uint64_t)done * 100 / total) : 0;
-    // A redraw is a full-frame SPI push, so repaint every 5% rather than per packet.
+    // Keep drawing and SPI overhead bounded by repainting every 5%, not per packet.
     if (redrawHook && percent >= lastDrawnPct + 5) {
       lastDrawnPct = percent;
       redrawHook();

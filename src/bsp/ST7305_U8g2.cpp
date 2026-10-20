@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Zhanghan Wang
 
 #include "ST7305_U8g2.h"
+#include <string.h>
 
 #define SPI_CLK 24000000
 #define ST7305_TILE_WIDTH 38
@@ -150,7 +151,9 @@ uint8_t ST7305_U8g2::u8x8_d_st7305_custom(u8x8_t *u8x8, uint8_t msg, uint8_t arg
 
       uint8_t *row_base = tile->tile_ptr - ((uint16_t)x_pos * 8U);
 
-      uint8_t col_bounds[] = {(uint8_t)(0x3C - addr_end), (uint8_t)(0x3C - addr_start)};
+      // Payload columns are packed in ascending buffer order. A partial write
+      // must use the same addresses as those bytes occupy in a full transfer.
+      uint8_t col_bounds[] = {(uint8_t)addr_start, (uint8_t)addr_end};
       g_lcd_instance->_cmd_data(0x2A, col_bounds, sizeof(col_bounds));
 
       uint8_t row_bounds[] = {(uint8_t)(y_pos * 4), (uint8_t)(y_pos * 4 + 3)};
@@ -218,6 +221,37 @@ void ST7305_U8g2::begin(uint8_t tile_buf_height, const u8g2_cb_t *rotation)
   u8g2_SetupBuffer(u, _my_buf, tbh, u8g2_ll_hvline_vertical_top_lsb, rotation);
   u8g2_InitDisplay(u);
   u8g2_SetPowerSave(u, 0);
+}
+
+void ST7305_U8g2::updateRegion(int x, int y, int w, int h)
+{
+  if (!_my_buf || w <= 0 || h <= 0) return;
+  int right = min(x + w, (int)u8g2_wrapper.getDisplayWidth());
+  int bottom = min(y + h, (int)u8g2_wrapper.getDisplayHeight());
+  x = max(x, 0);
+  y = max(y, 0);
+  w = right - x;
+  h = bottom - y;
+  if (w <= 0 || h <= 0) return;
+
+  // updateDisplayArea() takes native tile coordinates and ignores rotation.
+  const u8g2_cb_t *rotation = u8g2_wrapper.getU8g2()->cb;
+  int nativeX = x, nativeY = y, nativeW = w, nativeH = h;
+  if (rotation == U8G2_R1) {
+    nativeX = 300 - y - h; nativeY = x; nativeW = h; nativeH = w;
+  } else if (rotation == U8G2_R2) {
+    nativeX = 300 - x - w; nativeY = 400 - y - h;
+  } else if (rotation == U8G2_R3) {
+    nativeX = y; nativeY = 400 - x - w; nativeW = h; nativeH = w;
+  } else if (rotation != U8G2_R0) {
+    // Unknown/mirrored callbacks: preserve correctness with a full transfer.
+    u8g2_wrapper.sendBuffer();
+    return;
+  }
+  int tx = nativeX / 8, ty = nativeY / 8;
+  int tw = (nativeX + nativeW + 7) / 8 - tx;
+  int th = (nativeY + nativeH + 7) / 8 - ty;
+  u8g2_wrapper.updateDisplayArea(tx, ty, tw, th);
 }
 
 void ST7305_U8g2::fullInit()
