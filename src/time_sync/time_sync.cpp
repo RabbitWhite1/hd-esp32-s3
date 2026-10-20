@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "time_sync.h"
 #include "../config/config.h"  // persist the zone selection in esp32.json
 #include "../logging/logging.h"
@@ -62,6 +63,7 @@ static int findZoneByTz(const String &tz) {
 }
 
 void timeBegin() {
+  RefreshScope refreshing(RefreshSource::Time);
   configTime(0, 0, "pool.ntp.org", "time.nist.gov");
   applyPrimaryEnv();
   struct tm ti;
@@ -133,6 +135,7 @@ bool timeSaveZones() {
 }
 
 void timeLoadZones() {
+  RefreshScope refreshing(RefreshSource::Time);
   int pi = findZoneByTz(configGet(TZ_PRIMARY_KEY));
   int ei = findZoneByTz(configGet(TZ_SECONDARY_KEY));
   if (pi >= 0) g_primary = pi;

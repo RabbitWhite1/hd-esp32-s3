@@ -14,6 +14,7 @@ public:
   void begin(int, int, int, int) {}
   void end() {}
   void beginTransaction(SPISettings) {}
+  void endTransaction() {}
   uint8_t transfer(uint8_t value) {
     if (fakePinStates[5] == LOW) command_ = value;
     return 0;

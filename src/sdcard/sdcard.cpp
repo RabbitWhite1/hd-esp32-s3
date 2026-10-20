@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "sdcard.h"
 #include "../logging/logging.h"
 #include <esp_vfs_fat.h>
@@ -35,6 +36,7 @@ static esp_err_t mountCard() {
 }
 
 bool sdBegin() {
+  RefreshScope refreshing(RefreshSource::Storage);
   esp_err_t err = mountCard();
   if (mounted) logInfo("SD mounted at %s", MOUNT_POINT);
   else logWarn("SD mount failed (0x%x) - card inserted?", err);
@@ -46,11 +48,13 @@ bool sdMounted() {
 }
 
 bool sdCardPresent() {
+  RefreshScope refreshing(RefreshSource::Storage);
   if (!mounted || !card) return false;
   return sdmmc_get_status(card) == ESP_OK;  // CMD13; fails once the card is pulled
 }
 
 void sdUnmount() {
+  RefreshScope refreshing(RefreshSource::Storage);
   if (mounted) {
     esp_vfs_fat_sdcard_unmount(MOUNT_POINT, card);
     logInfo("SD unmounted");
@@ -60,12 +64,14 @@ void sdUnmount() {
 }
 
 bool sdRemount() {
+  RefreshScope refreshing(RefreshSource::Storage);
   if (mounted) return true;
   mountCard();  // quiet: returns error codes constantly while no card is inserted
   return mounted;
 }
 
 bool sdFormat() {
+  RefreshScope refreshing(RefreshSource::Storage);
   if (!mounted || !card) {
     logWarn("SD format skipped (not mounted)");
     return false;
@@ -94,6 +100,7 @@ String sdPath(const char *name) {
 }
 
 bool sdWriteText(const char *name, const String &text) {
+  RefreshScope refreshing(RefreshSource::Storage);
   if (!mounted) return false;
   String p = fullPath(name);
   FILE *f = fopen(p.c_str(), "wb");
@@ -107,6 +114,7 @@ bool sdWriteText(const char *name, const String &text) {
 }
 
 bool sdAppendText(const char *name, const String &text) {
+  RefreshScope refreshing(RefreshSource::Storage);
   if (!mounted) return false;
   String p = fullPath(name);
   FILE *f = fopen(p.c_str(), "ab");
@@ -120,6 +128,7 @@ bool sdAppendText(const char *name, const String &text) {
 }
 
 String sdReadText(const char *name) {
+  RefreshScope refreshing(RefreshSource::Storage);
   if (!mounted) return String();
   String p = fullPath(name);
   FILE *f = fopen(p.c_str(), "rb");

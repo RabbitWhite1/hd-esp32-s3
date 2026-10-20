@@ -1,9 +1,10 @@
 # Firmware architecture
 
-The Arduino task owns hardware sampling, rendering, web requests, buttons, OTA, settings and all
-feed refreshes. Application work is deliberately sequential: a blocking HTTPS request pauses the
-UI. This avoids cross-task access to ArduinoJson settings and String data, and prevents feed TLS,
-web response buffers, SD hotplug and audio from overlapping.
+The Arduino task owns hardware sampling, application drawing callbacks, web requests, buttons,
+OTA, settings and all feed refreshes. Application work is deliberately sequential. A separate
+display task owns LCD transfers and loading animation, using copied pixels and rectangles only.
+It never reads ArduinoJson settings, Strings, feeds, sensors or SD files. Network requests can
+pause application drawing while loading indicators keep moving.
 
 ## Feed refresh
 
@@ -46,10 +47,10 @@ and 0 FPS for separators. These are display rates; feed fetching and hardware sa
 their own intervals.
 
 `screen.update(millis())` runs on the Arduino task. It redraws due regions, coalesces overlapping
-damage, and transfers just those areas from the retained full framebuffer. A delayed loop draws
-one current frame rather than replaying missed frames. Blocking network requests can still delay
-the display. Sensor samples and feed commits explicitly invalidate their affected rectangles;
-`drawScreen()` forces a complete redraw for startup, view changes and SD reloads. Wi-Fi and OTA
+damage, and publishes pixels from the retained full framebuffer to the display task. A delayed
+loop draws one current frame rather than replaying missed frames. Sensor samples and feed commits
+explicitly invalidate their affected rectangles. `drawScreen()` forces a complete redraw for
+startup, view changes and SD reloads. Wi-Fi and OTA
 redraw hooks explicitly invalidate their own regions while the loop is blocked.
 
 Registration order defines layering. Every visible layer intersecting damage is repainted in
@@ -61,12 +62,56 @@ scheduled frame. Registration captures must remain valid for the lifetime of the
 `ST7305_U8g2::updateRegion()` converts logical pixels through the configured rotation before
 calling U8g2's native-tile partial-transfer API. Transfers expand to 8-pixel tiles and the ST7305's
 12-pixel column address groups, preserving neighboring pixels from the framebuffer. The renderer
-finishes all drawing before starting any transfer. This does not change panel power mode.
+finishes all application drawing before publishing a snapshot. This does not change panel power mode.
+The configured `MADCTL=0x48` decrements controller columns: buffer group 0 goes to `0x2A`,
+not `0x12`. Partial column windows must mirror their group indices just like a full write does.
+Ignoring that direction sends header updates to the bottom and footer updates to the top in R1.
+
+### Loading animation and display ownership
+
+`RefreshScope` in `src/refresh/` notifies a frontend hook before and after backend work, including
+early returns. Scopes cover feed updates (including boot and web-triggered updates), weather
+geocoding, settings loads, sensor/battery reads, SD text/mount operations, history reads, Wi-Fi,
+time synchronization and asset downloads. Nested operations reference-count each affected region;
+an inner SD operation cannot clear an outer refresh. Storage operations indicate loading in the
+battery/SD status region, while feature operations indicate their own panels.
+
+The frontend hook changes refresh metadata and publishes existing pixels without running any
+application drawing or visibility callbacks. This is essential when a scope is nested inside a
+configuration mutation: drawing callbacks must not observe that intermediate state. Completion
+invalidates affected regions for the next normal compositor update. Indicators are centered in
+each visible affected registration, with underlying indicators hidden beneath popups. Separators
+opt out with `refreshIndicator=false`.
+
+`DisplayPresenter` maintains a published framebuffer and a private presentation framebuffer
+(15,200 bytes each, preferably in PSRAM) behind a short snapshot mutex. A 4 KB task on core 0 copies
+the snapshot, draws only loading squares, and transfers damaged areas. No application callbacks,
+SD reads or networking run on that task. A blocking fetch or SD operation never holds the display
+mutex. The task sleeps on notifications when idle, or wakes every 250 ms while loading.
+
+The centered square shows exactly two adjacent edges per frame: top+left, top+right, bottom+right,
+bottom+left. It animates at 4 FPS independently of the registered content FPS. Each frame starts
+from unmodified published pixels, so moving edges and finished indicators restore their original
+backgrounds. Coalesced pending damage and previous/current indicator rectangles keep partial
+transfers correct when data changes during animation.
+
+LCD initialization runs before the display task starts; afterward, only that task uses SPI.
+Its U8g2 surface and framebuffer are separate from the Arduino task's drawing surface. SPI
+transactions begin/end on their owning task instead of holding a setup-time bus lock forever.
+If allocating buffers or starting the task fails, an error is logged and synchronous transfers
+remain available, without independent loading animation.
 
 Run the host regression checks with `python3 tests/run-region-tests.py`. They use the installed
 U8g2 library (override its root with `U8G2_DIR`) and fake SPI/GPIO, checking local coordinates,
 nested clipping, fractional FPS, timer rollover, overlay restoration, and partial/full transfer
-equivalence for all four rotations under address and undefined-behavior sanitizers. Physical
+equivalence for all four rotations under address and undefined-behavior sanitizers. The panel fake
+reads MADCTL and honors its address direction; an independent per-pixel RAM oracle and actual
+screen-section draw/erase cases catch mirrored header/footer writes, rather than merely comparing
+two streams produced by the same driver. Host FreeRTOS
+fakes also exercise the real presenter on a separate thread: with the caller blocked and no event
+pumping, both indicators traverse all four reference frames; only the worker writes SPI, the
+application buffer stays free of spinner pixels, publishing changed content preserves animation,
+and stopping restores the latest background. Physical
 panel appearance and battery savings still need on-device validation.
 
 ## Memory and watchdogs

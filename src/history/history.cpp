@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "history.h"
 #include "../sdcard/sdcard.h"
 #include "../logging/logging.h"
@@ -33,6 +34,7 @@ static int yearOf(time_t t) {
 }
 
 void historyBegin() {
+  RefreshScope refreshing(RefreshSource::Storage);
   String d = sdPath(DIR);
   if (d.length()) mkdir(d.c_str(), 0777);  // harmless if it already exists
 }
@@ -221,6 +223,7 @@ static void emitSeries(Out &o, int series, int nb, time_t from, long bucketSec) 
 
 void historyQuery(time_t from, time_t to, long bucketSec,
                   void (*emit)(const String &, void *), void *ctx) {
+  RefreshScope refreshing(RefreshSource::Storage);
   if (to < from) {
     time_t tmp = from;
     from = to;

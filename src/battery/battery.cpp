@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "battery.h"
 #include <Arduino.h>
 #include <math.h>
@@ -112,6 +113,7 @@ static void markBadBatch() {
 }
 
 void batteryUpdate() {
+  RefreshScope refreshing(RefreshSource::Battery);
   // analogReadMilliVolts() applies the per-chip ADC calibration, so we get
   // millivolts at the pin directly rather than raw counts. Failed conversions
   // return zero in Arduino-ESP32, so reject anything outside the electrically

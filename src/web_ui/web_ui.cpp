@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "web_ui.h"
 #include "../claude_usage/claude_usage.h"  // configure aliased Claude accounts from the web form
 #include "../codex_usage/codex_usage.h"    // receive the relayed Codex access token
@@ -1328,6 +1329,7 @@ static void handleIntervals() {
 //   - [x] done item
 //   - [ ] open item
 static bool todoSave() {
+  RefreshScope refreshing(RefreshSource::Todo);
   String md;
   for (int i = 0; i < todoCount; i++) {
     md += todos[i].done ? "- [x] " : "- [ ] ";
@@ -1339,6 +1341,7 @@ static bool todoSave() {
 
 // Load the to-do list back from /sdcard/todo.md (parses the markdown checklist).
 static void todoLoad() {
+  RefreshScope refreshing(RefreshSource::Todo);
   String data = sdReadText("todo.md");
   todoCount = 0;
   int start = 0;

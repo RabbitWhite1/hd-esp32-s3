@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "codex_usage.h"
 #include "../wifi_net/wifi_net.h"
 #include "../config/config.h"  // token + refresh interval persisted in esp32.json
@@ -267,6 +268,7 @@ bool codexUsageCommit() {
 // Convenience for the synchronous boot path and the web handlers, which run on
 // the loop task and want the result straight away.
 void codexUsageUpdate() {
+  RefreshScope refreshing(RefreshSource::Codex);
   DiagnosticPhase phase("Codex refresh");
   codexUsageFetch();
   codexUsageCommit();
@@ -347,6 +349,7 @@ bool codexTokenExpired() {
 }
 
 void codexUsageLoad() {
+  RefreshScope refreshing(RefreshSource::Codex);
   String t = configGet(CODEX_TOKEN_KEY);
   if (t.length() > 0) codexUsageSetToken(t);
   if (codexUsageHasToken())

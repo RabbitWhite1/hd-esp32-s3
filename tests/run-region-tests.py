@@ -13,11 +13,12 @@ core = ["u8g2_setup", "u8g2_hvline", "u8g2_ll_hvline", "u8g2_box", "u8g2_buffer"
         "u8x8_byte", "u8x8_8x8"]
 with tempfile.TemporaryDirectory(prefix="region-tests-") as build:
     objects = []
-    flags = ["-g", "-O1", "-ffunction-sections", "-fdata-sections",
+    flags = ["-g", "-O1", "-pthread", "-ffunction-sections", "-fdata-sections",
              "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie",
              "-I" + str(u8g2), "-I" + str(repo), "-I" + str(repo / "tests/fakes")]
     sources = [u8g2 / "clib" / (name + ".c") for name in core]
     sources += [repo / "src/bsp/ST7305_U8g2.cpp", repo / "src/display/region_renderer.cpp",
+                repo / "src/display/display_presenter.cpp", repo / "src/refresh/refresh.cpp",
                 repo / "tests/region_renderer_test.cpp"]
     for index, source in enumerate(sources):
         obj = Path(build) / f"{index}.o"
@@ -25,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix="region-tests-") as build:
         subprocess.run(compiler + flags + ["-c", str(source), "-o", str(obj)], check=True)
         objects.append(str(obj))
     binary = str(Path(build) / "region-tests")
-    subprocess.run(["c++", "-no-pie", "-fsanitize=address,undefined", "-Wl,--gc-sections",
+    subprocess.run(["c++", "-pthread", "-no-pie", "-fsanitize=address,undefined", "-Wl,--gc-sections",
                     *objects, "-o", binary], check=True)
     # LeakSanitizer cannot inspect processes in ptrace-based sandboxes. Keep
     # address/undefined-behavior checks active; allow local overrides.

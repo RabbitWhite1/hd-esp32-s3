@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "claude_usage.h"
 #include "../wifi_net/wifi_net.h"
 #include "../config/config.h"  // refresh interval persisted in esp32.json
@@ -280,6 +281,7 @@ bool claudeUsageCommit() {
 // Convenience for the synchronous boot path and the web handlers, which run on
 // the loop task and want the result straight away.
 void claudeUsageUpdate() {
+  RefreshScope refreshing(RefreshSource::Claude);
   DiagnosticPhase phase("Claude refresh");
   claudeUsageFetch();
   claudeUsageCommit();
@@ -431,6 +433,7 @@ static const char *CLAUDE_ORG_KEY = "claude_org";
 static const char *CLAUDE_SESSION_KEY = "claude_key";
 
 void claudeUsageLoad() {
+  RefreshScope refreshing(RefreshSource::Claude);
   accountCount = 0;
   JsonArrayConst arr = configDoc()[CLAUDE_ACCOUNTS_KEY].as<JsonArrayConst>();
   for (JsonObjectConst o : arr) {

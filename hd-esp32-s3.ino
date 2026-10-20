@@ -3,6 +3,8 @@
 
 #include "src/bsp/ST7305_U8g2.h"
 #include "src/display/region_renderer.h"
+#include "src/display/display_presenter.h"
+#include "src/refresh/refresh.h"
 #include "src/bsp/i2c_bsp.h"
 #include "src/bsp/codec_bsp.h"               // CodecPort
 #include "src/version/version.h"                 // FW_VERSION — stamped by CI
@@ -62,8 +64,13 @@ I2cMasterBus I2cbus(14, 13, 0);
 CodecPort *codec = nullptr;
 
 ST7305_U8g2 lcd(RLCD_SCK_PIN, RLCD_MOSI_PIN, RLCD_DC_PIN, RLCD_CS_PIN, RLCD_RST_PIN);
+DisplayPresenter presenter(lcd);
 RegionRenderer screen(*lcd.getU8g2(), [](const DrawRegion &region) {
-  lcd.updateRegion(region.x, region.y, region.w, region.h);
+  if (presenter.ready()) {
+    DrawRegion indicators[RegionRenderer::MAX_REGIONS];
+    uint8_t count = screen.refreshIndicators(indicators, RegionRenderer::MAX_REGIONS);
+    presenter.publish(&region, 1, indicators, count);
+  } else lcd.updateRegion(region.x, region.y, region.w, region.h);
 });
 
 const unsigned long SAMPLE_INTERVAL = 10 * 1000;
@@ -508,7 +515,7 @@ void registerScreenRegions() {
       canvas.drawHLine(12, 82, 172);
       canvas.drawHLine(12, 172, 380);
     }
-  });
+  }, {}, false);  // separators never get a refresh indicator
   ok &= screen.add(SCREEN_CLOCK, 1, [](RegionCanvas &canvas) {
     char buf[80];
     canvas.setFont(u8g2_font_6x13_tf);
@@ -525,7 +532,7 @@ void registerScreenRegions() {
       int shown = min(weatherCityCount(), weatherShownMax());
       if (row < shown)
         drawWeatherRow(canvas, 0, 6, canvas.width(), cities[row], weatherNameColWidth(cities, shown));
-    }, overview);
+    }, [row] { return currentView == VIEW_OVERVIEW && row < min(weatherCityCount(), weatherShownMax()); });
   }
   ok &= screen.add(SCREEN_DOC, 0.1f, drawDocBox, overview);
   ok &= screen.add(SCREEN_CLAUDE, 1.0f / 60, drawClaudeSection, overview);
@@ -557,11 +564,43 @@ void drawScreen() {
   screen.update(millis());
 }
 
+// Called synchronously by backend RefreshScopes. Publish only existing pixels
+// and busy metadata here: a scope can be nested inside a settings/SD mutation,
+// where calling application drawing callbacks would observe intermediate state.
+void screenRefreshStatus(RefreshSource source, bool active) {
+  DrawRegion region = {0, 0, 0, 0};
+  switch (source) {
+    case RefreshSource::Weather: region = SCREEN_WEATHER; break;
+    case RefreshSource::Claude: region = SCREEN_CLAUDE; break;
+    case RefreshSource::Codex: region = SCREEN_CODEX; break;
+    case RefreshSource::Document:
+      if (currentView != VIEW_TODO) region = currentView == VIEW_GDOC ? SCREEN_DETAIL : SCREEN_DOC;
+      break;
+    case RefreshSource::Todo:
+      if (currentView != VIEW_GDOC) region = currentView == VIEW_TODO ? SCREEN_DETAIL : SCREEN_TODO;
+      break;
+    case RefreshSource::Sensors: region = SCREEN_SENSORS; break;
+    case RefreshSource::Battery:
+    case RefreshSource::Storage: region = SCREEN_STATUS; break;
+    case RefreshSource::Wifi:
+    case RefreshSource::Assets: region = SCREEN_FOOTER; break;
+    case RefreshSource::Time: region = SCREEN_CLOCK; break;
+  }
+  screen.setRefreshing(region, active);
+  if (!active) screen.invalidate(region);
+  if (presenter.ready()) {
+    DrawRegion indicators[RegionRenderer::MAX_REGIONS];
+    uint8_t count = screen.refreshIndicators(indicators, RegionRenderer::MAX_REGIONS);
+    presenter.publish(nullptr, 0, indicators, count);
+  }
+}
+
 // ---------- sequential feed refresh ----------
 // All application work runs on the Arduino task. In particular, no worker may
 // read configDoc(), account Strings or cities[] while a web handler edits them,
 // and no TLS handshake overlaps rendering, SD hotplug, OTA or a speaker chime.
-// A fetch can pause the UI; reliability takes priority over responsiveness.
+// A fetch can pause application drawing; snapshot-based spinner animation runs
+// independently and never touches this task's mutable data.
 static const uint32_t FETCH_TICK_MS = 200;
 static bool forceWeather = false, forceClaude = false;
 static bool forceCodex = false, forceGdoc = false;
@@ -624,7 +663,10 @@ void setup() {
   diagnosticsBegin();
 
   lcd.begin(0, U8G2_R1);
+  if (!presenter.begin()) logError("Display task unavailable; falling back to synchronous transfers");
   registerScreenRegions();
+  drawScreen();
+  refreshSetHook(screenRefreshStatus);
 
   pinMode(KEY_PIN, INPUT_PULLUP);
   pinMode(BOOT_PIN, INPUT_PULLUP);  // BOOT button cycles the on-screen view

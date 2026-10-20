@@ -38,6 +38,11 @@ public:
   // Transfer a logical pixel rectangle from the retained full framebuffer.
   // Converts U8g2 rotation, then expands to the panel's tile/address boundaries.
   void updateRegion(int x, int y, int w, int h);
+  void updateRegion(U8G2 &source, int x, int y, int w, int h);
+  // Software-only surface sharing the panel format/rotation, with its own
+  // caller-owned framebuffer. It does not initialize or transfer to the panel.
+  void setupSurface(U8G2 &surface, uint8_t *buffer);
+  size_t bufferSize() const { return 38U * 50U * 8U; }
 
   U8G2 *getU8g2()
   {

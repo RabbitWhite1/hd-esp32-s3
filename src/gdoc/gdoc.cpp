@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "gdoc.h"
 #include "../wifi_net/wifi_net.h"
 #include "../config/config.h"  // URL + refresh interval persisted in esp32.json
@@ -101,6 +102,7 @@ bool gdocSaveUrl() {
   return ok;
 }
 void gdocLoadUrl() {
+  RefreshScope refreshing(RefreshSource::Document);
   String u = configGet(GDOC_URL_KEY);
   u.trim();
   if (u.length()) {
@@ -294,6 +296,7 @@ bool gdocCommit() {
 // Convenience for the synchronous boot path and the web handlers, which run on
 // the loop task and want the result straight away.
 void gdocUpdate() {
+  RefreshScope refreshing(RefreshSource::Document);
   DiagnosticPhase phase("Google Doc refresh");
   gdocFetch();
   gdocCommit();

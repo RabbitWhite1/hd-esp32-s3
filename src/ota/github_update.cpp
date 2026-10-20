@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "github_update.h"
 #include "ota.h"
 #include "../wifi_net/wifi_net.h"
@@ -78,6 +79,7 @@ static bool nextField(const String &s, int lineEnd, int &from, String &out) {
 }
 
 void ghLoadCache() {
+  RefreshScope refreshing(RefreshSource::Storage);
   if (relCount > 0) return;  // a live listing always wins over the card
   String data = sdReadText(CACHE_FILE);
   if (data.length() == 0) return;
@@ -277,6 +279,7 @@ bool ghRefreshIfStale(unsigned long maxAgeSec) {
 }
 
 bool ghRefresh() {
+  RefreshScope refreshing(RefreshSource::Assets);
   DiagnosticPhase phase("GitHub listing");
   if (!wifiConnected()) {
     lastError = "Wi-Fi not connected";

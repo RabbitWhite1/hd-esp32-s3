@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "asset_cache.h"
 #include "../wifi_net/wifi_net.h"
 #include "../sdcard/sdcard.h"
@@ -138,6 +139,7 @@ static bool downloadAsset(const CachedAsset &a) {
 }
 
 void assetsEnsureFresh() {
+  RefreshScope refreshing(RefreshSource::Assets);
   DiagnosticPhase phase("asset refresh");
   if (!sdMounted()) {
     logWarn("Asset cache: no SD card, web UI will use the CDN");

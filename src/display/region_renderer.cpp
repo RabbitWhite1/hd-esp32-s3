@@ -67,7 +67,7 @@ RegionRenderer::RegionRenderer(U8G2 &display, RegionFlush flush)
     : display_(display), flush_(std::move(flush)) {}
 
 bool RegionRenderer::add(const DrawRegion &region, float fps, RegionDraw draw,
-                         RegionVisible visible) {
+                         RegionVisible visible, bool refreshIndicator) {
   if (count_ == MAX_REGIONS || !draw || region.w <= 0 || region.h <= 0 ||
       !std::isfinite(fps) || fps < 0 || fps > 1000) return false;
   double interval = fps > 0 ? std::ceil(1000.0 / fps) : 0;
@@ -78,8 +78,50 @@ bool RegionRenderer::add(const DrawRegion &region, float fps, RegionDraw draw,
   entry.intervalMs = (uint32_t)interval;
   entry.draw = std::move(draw);
   entry.visible = std::move(visible);
+  entry.refreshIndicator = refreshIndicator;
   invalid_ = true;
   return true;
+}
+
+void drawRefreshSpinner(RegionCanvas &canvas, uint8_t frame) {
+  const int x = 2, y = 2, w = canvas.width() - 4, h = canvas.height() - 4;
+  if (w < 2 || h < 2) return;
+  frame %= 4;
+  canvas.drawBox(x, frame < 2 ? y : y + h - 2, w, 2);
+  canvas.drawBox(frame == 0 || frame == 3 ? x : x + w - 2, y, 2, h);
+}
+
+void RegionRenderer::setRefreshing(const DrawRegion &region, bool active) {
+  if (region.w <= 0 || region.h <= 0) return;
+  for (uint8_t i = 0; i < count_; ++i) {
+    Entry &entry = entries_[i];
+    const DrawRegion &r = entry.region;
+    if (!entry.refreshIndicator || r.x < region.x || r.y < region.y ||
+        r.x + r.w > region.x + region.w || r.y + r.h > region.y + region.h) continue;
+    if (active) {
+      if (entry.refreshDepth < UINT16_MAX) ++entry.refreshDepth;
+    } else if (entry.refreshDepth) --entry.refreshDepth;
+  }
+}
+
+uint8_t RegionRenderer::refreshIndicators(DrawRegion *out, uint8_t capacity) const {
+  uint8_t count = 0;
+  for (uint8_t i = 0; i < count_ && count < capacity; ++i) {
+    const Entry &entry = entries_[i];
+    if (!entry.shown || !entry.refreshDepth) continue;
+    int side = std::min<int>(16, std::min(entry.region.w, entry.region.h));
+    if (side < 6) continue;
+    DrawRegion spinner = {(int16_t)(entry.region.x + (entry.region.w - side) / 2),
+                          (int16_t)(entry.region.y + (entry.region.h - side) / 2),
+                          (int16_t)side, (int16_t)side};
+    // A popup above this entry must also obscure its loading indicator. Hide an
+    // indicator when any part of its square falls under a later visible layer.
+    bool covered = false;
+    for (uint8_t j = i + 1; j < count_; ++j)
+      if (entries_[j].shown && overlaps(spinner, entries_[j].region)) { covered = true; break; }
+    if (!covered) out[count++] = spinner;
+  }
+  return count;
 }
 
 void RegionRenderer::invalidate() { invalid_ = true; }

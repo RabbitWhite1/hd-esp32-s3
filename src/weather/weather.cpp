@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "weather.h"
 #include "../wifi_net/wifi_net.h"
 #include "../config/config.h"  // persist the configured cities in esp32.json
@@ -145,6 +146,7 @@ bool weatherCommit() {
 // Convenience for the synchronous boot path and the web handlers, which run on
 // the loop task and want the result straight away.
 void weatherUpdateAll() {
+  RefreshScope refreshing(RefreshSource::Weather);
   DiagnosticPhase phase("weather refresh");
   weatherFetch();
   weatherCommit();
@@ -238,6 +240,7 @@ static bool geocode(const String &query, String &nameOut, String &adminOut, Stri
 }
 
 bool weatherAddCity(const String &query, String &resolvedOut) {
+  RefreshScope refreshing(RefreshSource::Weather);
   if (cityCount >= MAX_CITIES) {
     resolvedOut = "city list is full";
     return false;
@@ -341,6 +344,7 @@ bool weatherSaveCities() {
 }
 
 void weatherLoadCities() {
+  RefreshScope refreshing(RefreshSource::Weather);
   cityCount = 0;
   JsonArrayConst arr = configDoc()[CITIES_KEY].as<JsonArrayConst>();
   for (JsonObjectConst o : arr) {

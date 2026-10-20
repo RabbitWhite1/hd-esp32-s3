@@ -22,6 +22,8 @@ using RegionFlush = std::function<void(const DrawRegion &)>;
 // nested clipping too; callbacks use coordinates local to their own canvas.
 void drawRegion(U8G2 &display, const DrawRegion &region, const RegionDraw &draw,
                 bool clear = true);
+// Four clockwise frames: top+left, top+right, bottom+right, bottom+left.
+void drawRefreshSpinner(RegionCanvas &canvas, uint8_t frame);
 
 // Callback coordinates are local to this canvas. Nested regions inherit its
 // clip window. The underlying U8g2 object stays private to prevent clip escapes.
@@ -82,11 +84,15 @@ public:
   // FPS may be fractional; 0 means initial/explicit redraws only. Returns false
   // for invalid arguments or a full registry. Captures must outlive the entry.
   bool add(const DrawRegion &region, float fps, RegionDraw draw,
-           RegionVisible visible = {});
+           RegionVisible visible = {}, bool refreshIndicator = true);
   void invalidate();
   // Explicit data changes can repaint a screen rectangle before its next frame.
   void invalidate(const DrawRegion &region);
   void update(uint32_t nowMs);
+  // Mark entries contained by the screen rectangle. Nesting is reference-counted.
+  // These only change metadata; they never run drawing/visibility callbacks.
+  void setRefreshing(const DrawRegion &region, bool active);
+  uint8_t refreshIndicators(DrawRegion *out, uint8_t capacity) const;
 
 private:
   struct Entry {
@@ -95,6 +101,8 @@ private:
     RegionVisible visible;
     uint32_t intervalMs = 0, lastDrawMs = 0;
     bool shown = false;
+    bool refreshIndicator = true;
+    uint16_t refreshDepth = 0;
   };
   U8G2 &display_;
   RegionFlush flush_;

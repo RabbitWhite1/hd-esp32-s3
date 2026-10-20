@@ -127,6 +127,7 @@ uint8_t ST7305_U8g2::u8x8_d_st7305_custom(u8x8_t *u8x8, uint8_t msg, uint8_t arg
       break;
 
     case U8X8_MSG_DISPLAY_DRAW_TILE: {
+      g_lcd_instance->_spi->beginTransaction(SPISettings(SPI_CLK, MSBFIRST, SPI_MODE0));
       u8x8_tile_t *tile = (u8x8_tile_t *)arg_ptr;
       uint8_t cnt = tile->cnt;
       uint8_t y_pos = tile->y_pos;
@@ -151,9 +152,13 @@ uint8_t ST7305_U8g2::u8x8_d_st7305_custom(u8x8_t *u8x8, uint8_t msg, uint8_t arg
 
       uint8_t *row_base = tile->tile_ptr - ((uint16_t)x_pos * 8U);
 
-      // Payload columns are packed in ascending buffer order. A partial write
-      // must use the same addresses as those bytes occupy in a full transfer.
-      uint8_t col_bounds[] = {(uint8_t)addr_start, (uint8_t)addr_end};
+      // MADCTL=0x48 sets MX=1: RAMWR starts at the window's RIGHT address
+      // and decrements. Buffer columns still stream in ascending order, with
+      // column 0 at controller address 0x2A in a full transfer. Mirror the
+      // subwindow's 12-pixel groups too, or partial writes land on the opposite
+      // side of the panel (top/bottom in the sketch's R1 orientation).
+      uint8_t col_bounds[] = {(uint8_t)(0x2A - last_col / 12),
+                              (uint8_t)(0x2A - first_col / 12)};
       g_lcd_instance->_cmd_data(0x2A, col_bounds, sizeof(col_bounds));
 
       uint8_t row_bounds[] = {(uint8_t)(y_pos * 4), (uint8_t)(y_pos * 4 + 3)};
@@ -181,6 +186,7 @@ uint8_t ST7305_U8g2::u8x8_d_st7305_custom(u8x8_t *u8x8, uint8_t msg, uint8_t arg
       }
 
       g_lcd_instance->_cmd_data(0x2C, all_rows, (size_t)send_cnt * 4U);
+      g_lcd_instance->_spi->endTransaction();
       break;
     }
 
@@ -201,7 +207,6 @@ void ST7305_U8g2::begin(uint8_t tile_buf_height, const u8g2_cb_t *rotation)
   digitalWrite(_rst, HIGH);
 
   _spi->begin(_sck, -1, _mosi, -1);
-  _spi->beginTransaction(SPISettings(SPI_CLK, MSBFIRST, SPI_MODE0));
 
   u8g2_t *u = u8g2_wrapper.getU8g2();
   u8x8_Setup(u8g2_GetU8x8(u), u8x8_d_st7305_custom, u8x8_dummy_cb, u8x8_byte_custom, u8x8_dummy_cb);
@@ -225,9 +230,22 @@ void ST7305_U8g2::begin(uint8_t tile_buf_height, const u8g2_cb_t *rotation)
 
 void ST7305_U8g2::updateRegion(int x, int y, int w, int h)
 {
-  if (!_my_buf || w <= 0 || h <= 0) return;
-  int right = min(x + w, (int)u8g2_wrapper.getDisplayWidth());
-  int bottom = min(y + h, (int)u8g2_wrapper.getDisplayHeight());
+  updateRegion(u8g2_wrapper, x, y, w, h);
+}
+
+void ST7305_U8g2::setupSurface(U8G2 &surface, uint8_t *buffer)
+{
+  u8g2_t *u = surface.getU8g2();
+  u8x8_Setup(u8g2_GetU8x8(u), u8x8_d_st7305_custom, u8x8_dummy_cb, u8x8_byte_custom, u8x8_dummy_cb);
+  u8g2_SetupBuffer(u, buffer, ST7305_TILE_HEIGHT, u8g2_ll_hvline_vertical_top_lsb,
+                   u8g2_wrapper.getU8g2()->cb);
+}
+
+void ST7305_U8g2::updateRegion(U8G2 &source, int x, int y, int w, int h)
+{
+  if (!source.getBufferPtr() || w <= 0 || h <= 0) return;
+  int right = min(x + w, (int)source.getDisplayWidth());
+  int bottom = min(y + h, (int)source.getDisplayHeight());
   x = max(x, 0);
   y = max(y, 0);
   w = right - x;
@@ -235,7 +253,7 @@ void ST7305_U8g2::updateRegion(int x, int y, int w, int h)
   if (w <= 0 || h <= 0) return;
 
   // updateDisplayArea() takes native tile coordinates and ignores rotation.
-  const u8g2_cb_t *rotation = u8g2_wrapper.getU8g2()->cb;
+  const u8g2_cb_t *rotation = source.getU8g2()->cb;
   int nativeX = x, nativeY = y, nativeW = w, nativeH = h;
   if (rotation == U8G2_R1) {
     nativeX = 300 - y - h; nativeY = x; nativeW = h; nativeH = w;
@@ -245,17 +263,18 @@ void ST7305_U8g2::updateRegion(int x, int y, int w, int h)
     nativeX = y; nativeY = 400 - x - w; nativeW = h; nativeH = w;
   } else if (rotation != U8G2_R0) {
     // Unknown/mirrored callbacks: preserve correctness with a full transfer.
-    u8g2_wrapper.sendBuffer();
+    source.sendBuffer();
     return;
   }
   int tx = nativeX / 8, ty = nativeY / 8;
   int tw = (nativeX + nativeW + 7) / 8 - tx;
   int th = (nativeY + nativeH + 7) / 8 - ty;
-  u8g2_wrapper.updateDisplayArea(tx, ty, tw, th);
+  source.updateDisplayArea(tx, ty, tw, th);
 }
 
 void ST7305_U8g2::fullInit()
 {
+  _spi->beginTransaction(SPISettings(SPI_CLK, MSBFIRST, SPI_MODE0));
   reset();
 
   const uint8_t d6[] = {0x17, 0x02};
@@ -309,4 +328,5 @@ void ST7305_U8g2::fullInit()
   _cmd_data(0xD0, d0, sizeof(d0));
   _cmd(0x38);
   _cmd(0x29);
+  _spi->endTransaction();
 }

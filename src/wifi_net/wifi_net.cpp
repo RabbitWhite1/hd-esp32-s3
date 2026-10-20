@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Zhanghan Wang
 
+#include "../refresh/refresh.h"
 #include "wifi_net.h"
 #include "../config/config.h"
 #include "../sdcard/sdcard.h"
@@ -173,6 +174,7 @@ static bool tryConnect(const char *s, const char *p, uint32_t timeoutMs) {
 }
 
 void wifiBegin() {
+  RefreshScope refreshing(RefreshSource::Wifi);
   WiFi.mode(apMode ? WIFI_AP_STA : WIFI_STA);  // keep the setup AP alive while retrying
   bool connected = false;
   for (int i = 0; i < netCount && !connected; i++) {
@@ -289,6 +291,7 @@ bool wifiOrderDirty() {
 }
 
 void wifiLoadNetworks() {
+  RefreshScope refreshing(RefreshSource::Wifi);
   netCount = 0;
   String data = sdReadText("wifi.txt");
   int start = 0;
@@ -347,6 +350,7 @@ bool wifiStoreNetwork(const String &s, const String &p) {
 }
 
 bool wifiAddNetwork(const String &s, const String &p) {
+  RefreshScope refreshing(RefreshSource::Wifi);
   if (s.length() == 0) return false;
   // Verify it actually connects before trusting it. This leaves the current AP,
   // so the requesting browser may briefly lose the device until it rejoins.
