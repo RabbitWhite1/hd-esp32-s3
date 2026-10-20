@@ -20,12 +20,13 @@ struct City {
 extern City cities[];          // valid for indices [0, weatherCityCount())
 int weatherCityCount();        // number of configured cities
 int weatherMaxCities();        // capacity (how many cities may be configured)
-int weatherShownMax();         // how many top cities the LCD shows + we fetch (2)
+int weatherShownMax();         // cities per LCD page (2); all configured cities are fetched
+uint32_t weatherCitiesRevision();  // changes when cities are loaded/added/removed/reordered
 const char *weatherCityName(int i);  // full "City, Region, Country" label of city i ("" if out of range)
 
 // Fetch/Commit preserves complete snapshots. All feed APIs and their settings
 // must be used only on the Arduino task; scheduled refresh calls Update inline.
-void weatherFetch();      // fetch the top weatherShownMax() cities into staging
+void weatherFetch();      // fetch all configured cities together into staging
 bool weatherCommit();     // loop task: promote staged forecasts; true if it did
 void weatherUpdateAll();  // Fetch + Commit, for callers already on the loop task
 
@@ -35,7 +36,7 @@ bool weatherAddCity(const String &query, String &resolvedOut);  // geocode + app
 bool weatherRemoveCity(int idx);  // remove city idx + persist
 bool weatherSaveCities();   // re-write the city list to config; false on write failure
 
-// Priority ordering (top weatherShownMax() are shown/fetched), mirroring Wi-Fi:
+// Display order (cycled through in pairs), mirroring Wi-Fi:
 // move/apply change RAM only + mark dirty; persist with weatherSaveCities().
 bool weatherMoveCity(int idx, int dir);          // swap city idx with its neighbor (dir -1/+1)
 bool weatherApplyOrder(const int *order, int count);  // reorder to a permutation (new pos -> old index)

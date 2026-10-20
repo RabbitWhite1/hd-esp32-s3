@@ -5,6 +5,7 @@
 #include "src/display/region_renderer.h"
 #include "src/display/display_presenter.h"
 #include "src/refresh/refresh.h"
+#include "src/weather/carousel.h"
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -384,12 +385,54 @@ static void testRefreshScopes() {
   assert(refreshEvents[3] == std::make_pair(RefreshSource::Weather, false));
 }
 
+static void testWeatherCarousel() {
+  WeatherCarousel page;
+  page.update(0, 5, 1, true);
+  assert(page.first() == 0 && page.shown() == 2);
+  assert(!page.update(4999, 5, 1, true));
+  assert(page.update(5000, 5, 1, true));
+  assert(page.first() == 2 && page.shown() == 2);
+  page.update(10000, 5, 1, true);
+  assert(page.first() == 4 && page.shown() == 1);
+  page.update(15000, 5, 1, true);
+  assert(page.first() == 0 && page.shown() == 2);
+  page.update(20000, 5, 1, true);
+  page.update(21000, 5, 2, true); // reorder with unchanged count resets the pair
+  assert(page.first() == 0);
+  assert(!page.update(25999, 5, 2, true));
+  page.update(26000, 5, 2, true);
+  assert(page.first() == 2);
+  page.update(27000, 5, 2, false);
+  page.update(90000, 5, 2, false);
+  page.update(90001, 5, 2, true); // returning to overview gives the first pair five seconds
+  assert(page.first() == 0);
+  assert(!page.update(95000, 5, 2, true));
+  page.update(95001, 5, 2, true);
+  assert(page.first() == 2);
+  page.update(100001, 2, 3, true); // remove cities while a later page was active
+  assert(page.first() == 0 && page.shown() == 2);
+  assert(!page.update(200001, 2, 3, true));
+  page.update(200002, 1, 4, true);
+  assert(page.first() == 0 && page.shown() == 1);
+  page.update(200003, 0, 5, true);
+  assert(page.shown() == 0);
+  page.update(UINT32_MAX - 100, 16, 6, true);
+  assert(!page.update(4898, 16, 6, true));
+  assert(page.update(4899, 16, 6, true)); // wrap-safe five-second interval
+  assert(page.first() == 2);
+  page.update(9899, 16, 6, true);
+  assert(page.first() == 4);
+  page.update(39899, 16, 6, true); // missed frames coalesce while preserving the cycle
+  assert(page.first() == 0);
+}
+
 int main() {
   testLocalCoordinates();
   testSchedulingAndLayers();
   testExplicitDamageAndCapacity();
   testSpinnerGeometryAndVisibility();
   testRefreshScopes();
+  testWeatherCarousel();
   for (const auto *rotation : {U8G2_R0, U8G2_R1, U8G2_R2, U8G2_R3}) testTransfers(rotation);
   testScreenSectionPlacement();
   testIndependentAnimation();

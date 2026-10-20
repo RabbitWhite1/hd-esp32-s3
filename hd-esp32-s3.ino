@@ -13,6 +13,7 @@
 #include "src/time_sync/time_sync.h"         // timeBegin / timeFormatDateTime
 #include "src/weather/weather.h"             // City, cities[], weatherUpdateAll
 #include "src/weather/draw.h"                // drawWeatherRow (weather rendering)
+#include "src/weather/carousel.h"
 #include "src/sensors/sensors.h"             // sensorsBegin / sensorsPresent / sensorsRead
 #include "src/battery/battery.h"             // batteryBegin / batteryUpdate / batteryPercent
 #include "src/web_ui/web_ui.h"               // webBegin / webHandle / webTodo*
@@ -103,6 +104,7 @@ bool wifiWasConnected = false;
 // Screen views, cycled by the BOOT button.
 enum View { VIEW_OVERVIEW = 0, VIEW_GDOC, VIEW_TODO, VIEW_COUNT };
 int currentView = VIEW_OVERVIEW;
+WeatherCarousel weatherCarousel;
 
 // Shared scene geometry for registration and explicit data-change redraws.
 static constexpr DrawRegion SCREEN_CLOCK = {12, 0, 260, 30};
@@ -526,14 +528,12 @@ void registerScreenRegions() {
     drawSdcardIcon(canvas, left - 15, 12, sdMounted());
   }, {}, false);
   ok &= screen.add(SCREEN_SENSORS, 0.1f, drawSensorSection, overview, false);
-  for (int row = 0; row < 2; ++row) {
-    ok &= screen.add({SCREEN_WEATHER.x, (int16_t)(SCREEN_WEATHER.y + row * 36), SCREEN_WEATHER.w, 36}, 1.0f / 60,
-                     [row](RegionCanvas &canvas) {
-      int shown = min(weatherCityCount(), weatherShownMax());
-      if (row < shown)
-        drawWeatherRow(canvas, 0, 6, canvas.width(), cities[row], weatherNameColWidth(cities, shown));
-    }, [row] { return currentView == VIEW_OVERVIEW && row < min(weatherCityCount(), weatherShownMax()); });
-  }
+  ok &= screen.add(SCREEN_WEATHER, 1.0f / 60, [](RegionCanvas &canvas) {
+    int first = weatherCarousel.first(), shown = weatherCarousel.shown();
+    int nameW = weatherNameColWidth(cities + first, shown);
+    for (int row = 0; row < shown; ++row)
+      drawWeatherRow(canvas, 0, 6 + row * 36, canvas.width(), cities[first + row], nameW);
+  }, overview);
   ok &= screen.add(SCREEN_DOC, 0.1f, drawDocBox, overview);
   ok &= screen.add(SCREEN_CLAUDE, 1.0f / 60, drawClaudeSection, overview);
   ok &= screen.add(SCREEN_CODEX, 1.0f / 60, drawCodexSection, overview);
@@ -559,7 +559,14 @@ void registerScreenRegions() {
   if (!ok) logError("Screen region registration failed");
 }
 
+void updateWeatherCarousel() {
+  if (weatherCarousel.update(millis(), weatherCityCount(), weatherCitiesRevision(),
+                             currentView == VIEW_OVERVIEW))
+    screen.invalidate(SCREEN_WEATHER);
+}
+
 void drawScreen() {
+  updateWeatherCarousel();
   screen.invalidate();
   screen.update(millis());
 }
@@ -868,6 +875,7 @@ void loop() {
     screen.invalidate(SCREEN_STATUS);
     if (currentView == VIEW_OVERVIEW) screen.invalidate(SCREEN_SENSORS);
   }
+  updateWeatherCarousel();
   screen.update(millis());
   refreshOneFeed();
   // A real tick sleep lets the idle task run; delay(0)/yield() only hands time

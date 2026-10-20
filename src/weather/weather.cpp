@@ -16,11 +16,14 @@
 #include <math.h>
 
 static const int MAX_CITIES = 16;   // how many cities may be configured
-static const int SHOWN_CITIES = 2;  // how many top rows the LCD shows + we fetch
+static const int SHOWN_CITIES = 2;  // rows per page; every city is fetched
 
 City cities[MAX_CITIES];
 static int cityCount = 0;
 static bool orderDirty = false;  // RAM order differs from the persisted one
+static uint32_t citiesRevision = 0;
+
+uint32_t weatherCitiesRevision() { return citiesRevision; }
 
 int weatherCityCount() {
   return cityCount;
@@ -66,22 +69,32 @@ struct Forecast {
   int code;
   bool ok;
 };
-static Forecast staged[SHOWN_CITIES];
+static Forecast staged[MAX_CITIES];
 static int stagedCount = 0;
+static uint32_t stagedRevision = 0;
 static SyncFlag pending;
 
-static bool fetchWeather(const City &c, Forecast &f) {
-  if (!wifiConnected()) return false;
+static bool fetchWeather(const City *list, int count, Forecast *out) {
+  if (!wifiConnected() || count <= 0 || count > MAX_CITIES) return false;
   WiFiClientSecure client;
   client.setHandshakeTimeout(15);
   client.setInsecure();
-  char url[200];
-  snprintf(url, sizeof(url),
-           "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f"
-           "&current=temperature_2m,weather_code,wind_speed_10m"
-           "&daily=temperature_2m_max,temperature_2m_min"
-           "&timezone=auto&forecast_days=1",
-           c.lat, c.lon);
+  // Open-Meteo accepts parallel comma-separated coordinate lists and returns
+  // one forecast per location, in order. Keep a refresh to one HTTPS session.
+  String url;
+  if (!url.reserve(512)) return false;
+  url = "https://api.open-meteo.com/v1/forecast?latitude=";
+  for (int i = 0; i < count; ++i) {
+    if (i) url += ',';
+    url += String(list[i].lat, 2);
+  }
+  url += "&longitude=";
+  for (int i = 0; i < count; ++i) {
+    if (i) url += ',';
+    url += String(list[i].lon, 2);
+  }
+  url += "&current=temperature_2m,weather_code,wind_speed_10m"
+         "&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1";
   HTTPClient http;
   http.setConnectTimeout(8000);
   http.setTimeout(8000);
@@ -89,35 +102,45 @@ static bool fetchWeather(const City &c, Forecast &f) {
   if (!http.begin(client, url)) return false;
   int code = http.GET();
   if (code != 200) {
-    logError("HTTP %d for %s", code, c.name);
+    logError("Weather HTTP %d for %d cities", code, count);
     http.end();
     return false;
   }
   String payload;
   if (!httpReadBody(http, payload, 16 * 1024)) return false;
+  http.end();
+  client.stop(); // release TLS buffers before parsing the combined response
   JsonDocument doc;
   if (deserializeJson(doc, payload)) return false;
-  f.cur = doc["current"]["temperature_2m"] | NAN;
-  f.code = doc["current"]["weather_code"] | -1;
-  f.wind = doc["current"]["wind_speed_10m"] | 0.0f;
-  f.hi = doc["daily"]["temperature_2m_max"][0] | NAN;
-  f.lo = doc["daily"]["temperature_2m_min"][0] | NAN;
-  f.ok = !isnan(f.cur);
-  return f.ok;
+  bool multiple = doc.is<JsonArray>();
+  if ((multiple && doc.size() != (size_t)count) || (!multiple && count != 1)) return false;
+  bool any = false;
+  for (int i = 0; i < count; ++i) {
+    JsonVariantConst result = multiple ? doc[i].as<JsonVariantConst>() : doc.as<JsonVariantConst>();
+    Forecast &f = out[i];
+    f.cur = result["current"]["temperature_2m"] | NAN;
+    f.code = result["current"]["weather_code"] | -1;
+    f.wind = result["current"]["wind_speed_10m"] | 0.0f;
+    f.hi = result["daily"]["temperature_2m_max"][0] | NAN;
+    f.lo = result["daily"]["temperature_2m_min"][0] | NAN;
+    f.ok = !isnan(f.cur);
+    any |= f.ok;
+  }
+  return any;
 }
 
 void weatherFetch() {
   // Do not overwrite the single staged slot until the loop task has consumed it.
   if (pending.isSet()) return;
 
-  // Only the top SHOWN_CITIES are displayed on the LCD, so only those are fetched.
-  int n = cityCount < SHOWN_CITIES ? cityCount : SHOWN_CITIES;
+  int n = cityCount;
+  stagedRevision = citiesRevision;
   for (int i = 0; i < n; i++) {
     staged[i].ok = false;
     strncpy(staged[i].forName, cities[i].name, sizeof(staged[i].forName) - 1);
     staged[i].forName[sizeof(staged[i].forName) - 1] = '\0';
-    fetchWeather(cities[i], staged[i]);
   }
+  fetchWeather(cities, n, staged);
   stagedCount = n;
   pending.set();
 }
@@ -126,6 +149,7 @@ void weatherFetch() {
 // on the loop task, which is also the only writer of the city list.
 bool weatherCommit() {
   if (!pending.isSet()) return false;
+  if (stagedRevision != citiesRevision) { pending.clear(); return false; }
   bool changed = false;
   for (int i = 0; i < stagedCount && i < cityCount; i++) {
     if (!staged[i].ok) continue;
@@ -264,20 +288,20 @@ bool weatherAddCity(const String &query, String &resolvedOut) {
     resolvedOut = "could not save (SD card?)";
     return false;
   }
-  if (cityCount - 1 < SHOWN_CITIES)
-    {
-      Forecast f;  // direct populate: this runs on the loop task, no staging needed
-      f.ok = false;
-      if (fetchWeather(cities[cityCount - 1], f)) {
-        City &c = cities[cityCount - 1];
-        c.cur = f.cur;
-        c.hi = f.hi;
-        c.lo = f.lo;
-        c.wind = f.wind;
-        c.code = f.code;
-        c.ok = true;
-      }
+  ++citiesRevision;
+  {
+    Forecast f;  // direct populate: this runs on the loop task, no staging needed
+    f.ok = false;
+    if (fetchWeather(&cities[cityCount - 1], 1, &f)) {
+      City &c = cities[cityCount - 1];
+      c.cur = f.cur;
+      c.hi = f.hi;
+      c.lo = f.lo;
+      c.wind = f.wind;
+      c.code = f.code;
+      c.ok = true;
     }
+  }
   resolvedOut = label + " (" + String(lat, 2) + ", " + String(lon, 2) + ")";
   logInfo("City added: %s -> %.2f,%.2f", nm.c_str(), lat, lon);
   return true;
@@ -287,6 +311,7 @@ bool weatherRemoveCity(int idx) {
   if (idx < 0 || idx >= cityCount) return false;
   for (int j = idx; j < cityCount - 1; j++) cities[j] = cities[j + 1];
   cityCount--;
+  ++citiesRevision;
   bool ok = weatherSaveCities();
   logInfo("City %d removed (%d left) -> %s", idx, cityCount, ok ? "saved" : "save failed");
   return ok;
@@ -301,6 +326,7 @@ bool weatherMoveCity(int idx, int dir) {
   cities[idx] = cities[j];
   cities[j] = tmp;
   orderDirty = true;
+  ++citiesRevision;
   return true;  // RAM only; caller persists via weatherSaveCities()
 }
 
@@ -317,6 +343,7 @@ bool weatherApplyOrder(const int *order, int count) {
   for (int i = 0; i < count; i++) reordered[i] = cities[order[i]];
   for (int i = 0; i < count; i++) cities[i] = reordered[i];
   orderDirty = true;
+  ++citiesRevision;
   return true;  // RAM only; caller persists via weatherSaveCities()
 }
 
@@ -345,6 +372,7 @@ bool weatherSaveCities() {
 
 void weatherLoadCities() {
   RefreshScope refreshing(RefreshSource::Weather);
+  ++citiesRevision;
   cityCount = 0;
   JsonArrayConst arr = configDoc()[CITIES_KEY].as<JsonArrayConst>();
   for (JsonObjectConst o : arr) {

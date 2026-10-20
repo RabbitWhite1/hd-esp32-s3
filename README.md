@@ -47,7 +47,8 @@ button plays the refresh sounds.
 
 ## Optional integrations
 
-- **Weather:** add cities by name. The first two in the saved order appear on the LCD.
+- **Weather:** add cities by name. The LCD cycles through the saved order two cities at a time,
+  switching every five seconds and returning to the first pair after the last page.
 - **Google Doc:** provide a normal Docs link and share the document as “Anyone with the link.” New or
   edited lines appear in an on-screen popup.
 - **Claude usage:** give each account an alias, then paste its browser cookie or enter its organization

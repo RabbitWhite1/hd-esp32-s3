@@ -67,6 +67,25 @@ The configured `MADCTL=0x48` decrements controller columns: buffer group 0 goes 
 not `0x12`. Partial column windows must mirror their group indices just like a full write does.
 Ignoring that direction sends header updates to the bottom and footer updates to the top in R1.
 
+### Weather carousel
+
+The weather region cycles through the ordered city list in pairs every five seconds. An odd
+final page contains one city, with the second row cleared, then the carousel returns to the first
+pair. `WeatherCarousel` in `src/weather/carousel.h` owns only frontend paging/timing state; the
+sketch invalidates the weather region when its page changes. City edits/reloads increment
+`weatherCitiesRevision()` and reset to the first pair. Returning from another view also restarts
+the first page for five seconds. Timer arithmetic handles `millis()` rollover and skips missed
+pages after a blocked loop, without replaying them rapidly.
+
+`weatherFetch()` now requests all configured cities (up to 16) together with Open-Meteo's
+[multi-location forecast API](https://open-meteo.com/en/docs). It stages a forecast per city and
+keeps the existing 16 KB body cap. A successful 16-location check returned 9,928 bytes. TLS buffers
+are released before parsing the combined response. Malformed/oversized responses retain prior
+useful data; the staging revision prevents an old snapshot from being assigned to an edited list.
+Newly added cities are fetched even when they belong to a later page. Page changes use cached
+forecasts, so sliding does not trigger network requests. Content paging runs on the Arduino task
+and can be delayed by blocking requests; the loading-square animation remains independent.
+
 ### Loading animation and display ownership
 
 `RefreshScope` in `src/refresh/` notifies a frontend hook before and after backend work, including
@@ -116,6 +135,8 @@ pumping, both indicators traverse all four reference frames; only the worker wri
 application buffer stays free of spinner pixels, publishing changed content preserves animation,
 and stopping restores the latest background. Physical
 panel appearance and battery savings still need on-device validation.
+Carousel checks cover five-second boundaries, odd/empty/single-page lists, edits/reordering,
+view changes, all 16 cities, missed intervals and timer rollover.
 
 ## Memory and watchdogs
 

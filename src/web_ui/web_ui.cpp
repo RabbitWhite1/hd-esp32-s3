@@ -488,12 +488,12 @@ static void handleRoot() {
   html += cardClose;
 
   // Weather cities: add by name (geocoded to coordinates), remove, reorder by
-  // priority, persisted in config (esp32.json). Only the top weatherShownMax()
-  // are shown on the LCD + fetched. Reordering mirrors the Wi-Fi panel.
+  // display order, persisted in config (esp32.json). All cities are fetched and
+  // the LCD cycles through them in pairs. Reordering mirrors the Wi-Fi panel.
   html += cardOpen("weather", "Weather cities");
-  html += "<div class='text-muted small mb-2'>Top ";
+  html += "<div class='text-muted small mb-2'>Cycles through all cities, ";
   html += weatherShownMax();
-  html += " are shown on the device &mdash; drag to reorder</div>"
+  html += " at a time every 5 seconds &mdash; drag to reorder</div>"
           "<ul class='list-group mb-2' id='citylist'>";
   if (weatherCityCount() == 0) html += "<li class='list-group-item text-muted'>(none)</li>";
   for (int i = 0; i < weatherCityCount(); i++) {
@@ -1242,8 +1242,7 @@ static void handleWeatherAdd() {
 }
 
 // Per-row weather actions (mirrors handleWifiEdit): remove, or move-to-top (RAM
-// only -> user clicks Save order). A change to the top set re-fetches the shown
-// cities so the LCD reflects it.
+// only -> user clicks Save order). The LCD carousel restarts after list edits.
 static void handleWeatherEdit() {
   int idx = server.hasArg("idx") ? server.arg("idx").toInt() : -1;
   String act = server.hasArg("act") ? server.arg("act") : "";
@@ -1252,7 +1251,7 @@ static void handleWeatherEdit() {
   if (act == "del") {
     String name = weatherCityName(idx);  // capture before removal
     ok = weatherRemoveCity(idx);
-    if (ok) weatherUpdateAll();  // top set may have shifted
+    if (ok) weatherUpdateAll();
     msg = ok ? ("Removed: " + name) : "Remove failed (SD card?)";
   } else if (act == "top") {
     for (int k = idx; k > 0; k--) weatherMoveCity(k, -1);  // bubble up to index 0
@@ -1263,7 +1262,7 @@ static void handleWeatherEdit() {
 }
 
 // "Save order" for weather cities (mirrors handleWifiSave): apply the drag order
-// if sent, persist, then re-fetch the (possibly new) top cities.
+// if sent, persist, then refresh forecasts in the new display order.
 static void handleWeatherOrder() {
   String csv = server.hasArg("order") ? server.arg("order") : "";
   csv.trim();
@@ -1278,7 +1277,7 @@ static void handleWeatherOrder() {
     return;
   }
   bool saved = weatherSaveCities();
-  if (saved) weatherUpdateAll();  // new top set -> refresh shown cities
+  if (saved) weatherUpdateAll();
   logInfo("Weather order save via web: %s", saved ? "ok" : "failed");
   respond(saved, saved ? "Priority order saved" : "Save failed (SD card?)");
 }
