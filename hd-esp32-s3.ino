@@ -520,12 +520,12 @@ void registerScreenRegions() {
     char buf[80];
     canvas.setFont(u8g2_font_6x13_tf);
     canvas.drawStr(0, 24, timeFormatDateTime(buf, sizeof(buf)) ? buf : "Syncing time...");
-  });
+  }, {}, false);
   ok &= screen.add(SCREEN_STATUS, 0.1f, [](RegionCanvas &canvas) {
     int left = drawBattery(canvas, canvas.width(), 12);
     drawSdcardIcon(canvas, left - 15, 12, sdMounted());
-  });
-  ok &= screen.add(SCREEN_SENSORS, 0.1f, drawSensorSection, overview);
+  }, {}, false);
+  ok &= screen.add(SCREEN_SENSORS, 0.1f, drawSensorSection, overview, false);
   for (int row = 0; row < 2; ++row) {
     ok &= screen.add({SCREEN_WEATHER.x, (int16_t)(SCREEN_WEATHER.y + row * 36), SCREEN_WEATHER.w, 36}, 1.0f / 60,
                      [row](RegionCanvas &canvas) {
@@ -552,7 +552,7 @@ void registerScreenRegions() {
     canvas.drawBox(canvas.width() - fwW - 3, 3, fwW + 3, 9);
     canvas.setDrawColor(1);
     canvas.drawStr(canvas.width() - fwW, 10, FW_VERSION);
-  });
+  }, {}, false);
   ok &= screen.add(SCREEN_DOC_POPUP, 1, drawDocPopup,
                    [] { return !otaActive() && gdocDiffCount() > 0; });
   ok &= screen.add(SCREEN_OTA_POPUP, 1, drawOtaPopup, [] { return otaActive(); });

@@ -83,6 +83,8 @@ public:
   RegionRenderer(U8G2 &display, RegionFlush flush);
   // FPS may be fractional; 0 means initial/explicit redraws only. Returns false
   // for invalid arguments or a full registry. Captures must outlive the entry.
+  // refreshIndicator defaults to true. Set false to omit the loading square
+  // while keeping the region's normal drawing and refresh behavior.
   bool add(const DrawRegion &region, float fps, RegionDraw draw,
            RegionVisible visible = {}, bool refreshIndicator = true);
   void invalidate();

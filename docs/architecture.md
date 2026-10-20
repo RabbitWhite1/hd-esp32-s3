@@ -73,15 +73,18 @@ Ignoring that direction sends header updates to the bottom and footer updates to
 early returns. Scopes cover feed updates (including boot and web-triggered updates), weather
 geocoding, settings loads, sensor/battery reads, SD text/mount operations, history reads, Wi-Fi,
 time synchronization and asset downloads. Nested operations reference-count each affected region;
-an inner SD operation cannot clear an outer refresh. Storage operations indicate loading in the
-battery/SD status region, while feature operations indicate their own panels.
+an inner SD operation cannot clear an outer refresh. Feature operations target their own panels;
+storage, Wi-Fi and time operations target their corresponding bars.
 
 The frontend hook changes refresh metadata and publishes existing pixels without running any
 application drawing or visibility callbacks. This is essential when a scope is nested inside a
 configuration mutation: drawing callbacks must not observe that intermediate state. Completion
 invalidates affected regions for the next normal compositor update. Indicators are centered in
-each visible affected registration, with underlying indicators hidden beneath popups. Separators
-opt out with `refreshIndicator=false`.
+each visible affected registration, with underlying indicators hidden beneath popups. Registration
+accepts `screen.add(region, fps, draw, visible, refreshIndicator)`, with the last argument defaulting
+to `true`. Set it to `false` to disable the square for that region. The clock, battery/SD status,
+bottom Wi-Fi bar, temperature/humidity panel and separators opt out; their data and scheduled
+drawing still refresh normally.
 
 `DisplayPresenter` maintains a published framebuffer and a private presentation framebuffer
 (15,200 bytes each, preferably in PSRAM) behind a short snapshot mutex. A 4 KB task on core 0 copies
