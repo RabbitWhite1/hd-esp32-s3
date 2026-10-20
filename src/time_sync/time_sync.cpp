@@ -76,25 +76,36 @@ void timeBegin() {
   logWarn("Time sync timed out.");
 }
 
-bool timeFormatDateTime(char *buf, size_t len) {
-  time_t nowt = time(nullptr);
-  if (nowt < 1700000000) return false;
-  struct tm pt, et;
-  char d[20], pT[8], pZ[8], eT[8], eZ[8];
+ClockSnapshot timeClockSnapshot(time_t nowt) {
+  ClockSnapshot clock;
+  if (nowt < 1700000000) return clock;
+  struct tm pt, et, utc;
+  gmtime_r(&nowt, &utc);
   setenv("TZ", ZONES[g_primary].tz, 1);
   tzset();
   localtime_r(&nowt, &pt);
-  strftime(d, sizeof(d), "%a %b %e", &pt);
-  strftime(pT, sizeof(pT), "%H:%M", &pt);
-  strftime(pZ, sizeof(pZ), "%Z", &pt);
+  strftime(clock.primaryZone, sizeof(clock.primaryZone), "%Z", &pt);
   setenv("TZ", ZONES[g_secondary].tz, 1);
   tzset();
   localtime_r(&nowt, &et);
-  strftime(eT, sizeof(eT), "%H:%M", &et);
-  strftime(eZ, sizeof(eZ), "%Z", &et);
+  strftime(clock.secondaryZone, sizeof(clock.secondaryZone), "%Z", &et);
   applyPrimaryEnv();  // leave the primary zone active
-  snprintf(buf, len, "%s %s %s  (%s %s)", d, pT, pZ, eT, eZ);
-  return true;
+  auto offset = [&utc](const struct tm &local) {
+    int days = local.tm_yday - utc.tm_yday;
+    if (days > 1) days = -1; // previous year
+    if (days < -1) days = 1; // next year
+    return days * 86400 + (local.tm_hour - utc.tm_hour) * 3600 +
+           (local.tm_min - utc.tm_min) * 60 + local.tm_sec - utc.tm_sec;
+  };
+  clock.primaryOffset = offset(pt);
+  clock.secondaryOffset = offset(et);
+  clock.valid = true;
+  return clock;
+}
+
+bool timeFormatDateTime(char *buf, size_t len) {
+  time_t now = time(nullptr);
+  return timeFormatClock(timeClockSnapshot(now), now, buf, len);
 }
 
 int timeZoneCount() {

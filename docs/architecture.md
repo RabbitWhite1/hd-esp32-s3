@@ -2,9 +2,10 @@
 
 The Arduino task owns hardware sampling, application drawing callbacks, web requests, buttons,
 OTA, settings and all feed refreshes. Application work is deliberately sequential. A separate
-display task owns LCD transfers and loading animation, using copied pixels and rectangles only.
+display task owns LCD transfers, loading animation and clock ticks, using copied pixels,
+rectangles and time-zone offsets/abbreviations.
 It never reads ArduinoJson settings, Strings, feeds, sensors or SD files. Network requests can
-pause application drawing while loading indicators keep moving.
+pause application drawing while loading indicators keep moving and clock seconds advance.
 
 ## Feed refresh
 
@@ -44,7 +45,7 @@ FPS accepts fractional values: `1` is once a second, `0.1f` once every 10 second
 region intersects it. Current registrations use 1 FPS for the clock, footer and popups; 0.1 FPS
 for sensors, battery/SD status, documents and to-do lists; once a minute for weather and usage;
 and 0 FPS for separators. These are display rates; feed fetching and hardware sampling keep
-their own intervals.
+their own intervals. The clock shows `HH:MM:SS` in both selected time zones.
 
 `screen.update(millis())` runs on the Arduino task. It redraws due regions, coalesces overlapping
 damage, and publishes pixels from the retained full framebuffer to the display task. A delayed
@@ -107,9 +108,17 @@ drawing still refresh normally.
 
 `DisplayPresenter` maintains a published framebuffer and a private presentation framebuffer
 (15,200 bytes each, preferably in PSRAM) behind a short snapshot mutex. A 4 KB task on core 0 copies
-the snapshot, draws only loading squares, and transfers damaged areas. No application callbacks,
+the snapshot, draws loading squares and the clock, and transfers damaged areas. No application callbacks,
 SD reads or networking run on that task. A blocking fetch or SD operation never holds the display
-mutex. The task sleeps on notifications when idle, or wakes every 250 ms while loading.
+mutex. The task wakes at each UTC second boundary for the clock, or every 250 ms while loading.
+
+Clock rendering uses copied UTC offsets and zone abbreviations from the last Arduino-task draw.
+`gmtime_r()` advances both local times and the date without accessing or changing the process-wide
+TZ environment. The Arduino task refreshes offsets/abbreviations after settings or DST changes;
+if a blocking request spans a DST transition, that offset change appears when the request returns.
+Cached visible layers above the clock are published as occlusion rectangles, so partially covering
+popups retain their pixels while uncovered clock text continues ticking. Each presentation starts
+from the clean snapshot and redraws the current clock, including after unrelated content updates.
 
 The centered square shows exactly two adjacent edges per frame: top+left, top+right, bottom+right,
 bottom+left. It animates at 4 FPS independently of the registered content FPS. Each frame starts
@@ -121,7 +130,7 @@ LCD initialization runs before the display task starts; afterward, only that tas
 Its U8g2 surface and framebuffer are separate from the Arduino task's drawing surface. SPI
 transactions begin/end on their owning task instead of holding a setup-time bus lock forever.
 If allocating buffers or starting the task fails, an error is logged and synchronous transfers
-remain available, without independent loading animation.
+remain available, without independent loading animation or clock ticks.
 
 Run the host regression checks with `python3 tests/run-region-tests.py`. They use the installed
 U8g2 library (override its root with `U8G2_DIR`) and fake SPI/GPIO, checking local coordinates,
@@ -133,7 +142,9 @@ two streams produced by the same driver. Host FreeRTOS
 fakes also exercise the real presenter on a separate thread: with the caller blocked and no event
 pumping, both indicators traverse all four reference frames; only the worker writes SPI, the
 application buffer stays free of spinner pixels, publishing changed content preserves animation,
-and stopping restores the latest background. Physical
+and stopping restores the latest background. Clock checks hold the caller idle with and without
+loading indicators, verify advancing seconds, preserve a partially covering popup, and leave the
+application buffer unchanged. Formatting covers a minute/day rollover and a half-hour offset. Physical
 panel appearance and battery savings still need on-device validation.
 Carousel checks cover five-second boundaries, odd/empty/single-page lists, edits/reordering,
 view changes, all 16 cities, missed intervals and timer rollover.

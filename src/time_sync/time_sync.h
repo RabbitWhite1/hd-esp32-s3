@@ -3,12 +3,14 @@
 
 #pragma once
 #include <Arduino.h>
+#include "clock.h"
 
 // Time backend: NTP sync and dual-timezone formatting. The two zones (primary +
 // secondary) are user-selectable from a built-in table and persisted to the SD
 // card; defaults are Los Angeles (primary) / New York (secondary).
 void timeBegin();                                 // start SNTP and wait briefly for sync
-bool timeFormatDateTime(char *buf, size_t len);   // false until the clock is set
+bool timeFormatDateTime(char *buf, size_t len);   // both zones include seconds; false until set
+ClockSnapshot timeClockSnapshot(time_t now);    // Arduino task only; copy before publishing
 
 // Time-zone selection (for the web UI dropdowns + persistence).
 int timeZoneCount();              // number of selectable zones in the table

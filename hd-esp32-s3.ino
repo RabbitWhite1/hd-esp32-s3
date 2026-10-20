@@ -49,10 +49,9 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 #define DISP_H 300
 
 // On-screen x centers of the three top-edge buttons, which run KEY, PWR, BOOT
-// from left to right. The header clock is drawn in the fixed-width 6x13 font from
-// x=12, and KEY (refresh) sits above its second ':' (column 25) while PWR sits
-// above the closing ')' of the secondary time (column 32) -- i.e. 165 and 207.
-// Extrapolating that 42 px pitch put BOOT at 249, which read a touch too far
+// from left to right. Their measured positions are independent of the clock
+// text, which uses the fixed-width 6x13 font from x=12.
+// Extrapolating the 42 px KEY-to-PWR pitch put BOOT at 249, which read a touch too far
 // left against the real button, so it is trimmed by eye: nudge BTN_BOOT_X alone
 // if the popup's [x] still doesn't line up. Used to line an on-screen control up
 // with the button that works it.
@@ -66,11 +65,11 @@ CodecPort *codec = nullptr;
 
 ST7305_U8g2 lcd(RLCD_SCK_PIN, RLCD_MOSI_PIN, RLCD_DC_PIN, RLCD_CS_PIN, RLCD_RST_PIN);
 DisplayPresenter presenter(lcd);
+ClockOverlay clockOverlay;
+void publishScreen(const DrawRegion *damage, uint8_t count);
 RegionRenderer screen(*lcd.getU8g2(), [](const DrawRegion &region) {
   if (presenter.ready()) {
-    DrawRegion indicators[RegionRenderer::MAX_REGIONS];
-    uint8_t count = screen.refreshIndicators(indicators, RegionRenderer::MAX_REGIONS);
-    presenter.publish(&region, 1, indicators, count);
+    publishScreen(&region, 1);
   } else lcd.updateRegion(region.x, region.y, region.w, region.h);
 });
 
@@ -520,8 +519,11 @@ void registerScreenRegions() {
   }, {}, false);  // separators never get a refresh indicator
   ok &= screen.add(SCREEN_CLOCK, 1, [](RegionCanvas &canvas) {
     char buf[80];
+    time_t now = time(nullptr);
+    clockOverlay.region = SCREEN_CLOCK;
+    clockOverlay.clock = timeClockSnapshot(now);
     canvas.setFont(u8g2_font_6x13_tf);
-    canvas.drawStr(0, 24, timeFormatDateTime(buf, sizeof(buf)) ? buf : "Syncing time...");
+    canvas.drawStr(0, 24, timeFormatClock(clockOverlay.clock, now, buf, sizeof(buf)) ? buf : "Syncing time...");
   }, {}, false);
   ok &= screen.add(SCREEN_STATUS, 0.1f, [](RegionCanvas &canvas) {
     int left = drawBattery(canvas, canvas.width(), 12);
@@ -571,6 +573,14 @@ void drawScreen() {
   screen.update(millis());
 }
 
+void publishScreen(const DrawRegion *damage, uint8_t count) {
+  DrawRegion indicators[RegionRenderer::MAX_REGIONS];
+  uint8_t indicatorCount = screen.refreshIndicators(indicators, RegionRenderer::MAX_REGIONS);
+  clockOverlay.occluderCount = screen.occluders(SCREEN_CLOCK, clockOverlay.occluders,
+                                              RegionRenderer::MAX_REGIONS);
+  presenter.publish(damage, count, indicators, indicatorCount, &clockOverlay);
+}
+
 // Called synchronously by backend RefreshScopes. Publish only existing pixels
 // and busy metadata here: a scope can be nested inside a settings/SD mutation,
 // where calling application drawing callbacks would observe intermediate state.
@@ -596,9 +606,7 @@ void screenRefreshStatus(RefreshSource source, bool active) {
   screen.setRefreshing(region, active);
   if (!active) screen.invalidate(region);
   if (presenter.ready()) {
-    DrawRegion indicators[RegionRenderer::MAX_REGIONS];
-    uint8_t count = screen.refreshIndicators(indicators, RegionRenderer::MAX_REGIONS);
-    presenter.publish(nullptr, 0, indicators, count);
+    publishScreen(nullptr, 0);
   }
 }
 
@@ -607,7 +615,7 @@ void screenRefreshStatus(RefreshSource source, bool active) {
 // read configDoc(), account Strings or cities[] while a web handler edits them,
 // and no TLS handshake overlaps rendering, SD hotplug, OTA or a speaker chime.
 // A fetch can pause application drawing; snapshot-based spinner animation runs
-// independently and never touches this task's mutable data.
+// independently, as does the clock; neither touches this task's mutable data.
 static const uint32_t FETCH_TICK_MS = 200;
 static bool forceWeather = false, forceClaude = false;
 static bool forceCodex = false, forceGdoc = false;

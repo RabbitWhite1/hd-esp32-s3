@@ -17,7 +17,9 @@ with tempfile.TemporaryDirectory(prefix="region-tests-") as build:
              "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie",
              "-I" + str(u8g2), "-I" + str(repo), "-I" + str(repo / "tests/fakes")]
     sources = [u8g2 / "clib" / (name + ".c") for name in core]
-    sources += [repo / "src/bsp/ST7305_U8g2.cpp", repo / "src/display/region_renderer.cpp",
+    sources += [u8g2 / "clib/u8g2_fonts.c",
+                repo / "src/bsp/ST7305_U8g2.cpp", repo / "src/display/region_renderer.cpp",
+                repo / "src/display/clock_overlay.cpp", repo / "src/time_sync/clock.cpp",
                 repo / "src/display/display_presenter.cpp", repo / "src/refresh/refresh.cpp",
                 repo / "tests/region_renderer_test.cpp"]
     for index, source in enumerate(sources):

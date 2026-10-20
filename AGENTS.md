@@ -103,7 +103,7 @@ OTA and chimes therefore never overlap application feed work. The `xFetch()` / `
 APIs are retained for complete snapshots, but must only be called on the Arduino task. Do not
 restore a fetch worker or poll web handlers recursively inside a fetch without redesigning state ownership.
 Application drawing and sampling can pause while a blocking request runs. The separate display
-presenter keeps loading indicators moving from immutable pixel snapshots; it must never read
+presenter keeps loading indicators moving and the clock ticking from immutable pixel/time-zone snapshots; it must never read
 application data or call registered drawing/visibility callbacks. Only it may use LCD SPI after
 startup. The Arduino compositor and display presenter use separate U8g2 state and framebuffers.
 

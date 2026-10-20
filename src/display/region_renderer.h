@@ -95,6 +95,8 @@ public:
   // These only change metadata; they never run drawing/visibility callbacks.
   void setRefreshing(const DrawRegion &region, bool active);
   uint8_t refreshIndicators(DrawRegion *out, uint8_t capacity) const;
+  // Cached visible layers above an exact registered rectangle; no callbacks.
+  uint8_t occluders(const DrawRegion &region, DrawRegion *out, uint8_t capacity) const;
 
 private:
   struct Entry {

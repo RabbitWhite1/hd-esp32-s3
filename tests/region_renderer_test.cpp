@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <string>
 
 // Emulate controller RAM, including the MADCTL scan direction. A left-to-right
 // fake incorrectly made mirrored partial writes look correct on the host.
@@ -369,6 +370,107 @@ static void testIndependentAnimation() {
   workerOnly = false;
 }
 
+static void testIndependentClock() {
+  ClockOverlay clock;
+  clock.region = {12, 0, 260, 30};
+  clock.clock.valid = true;
+  clock.clock.primaryOffset = -4 * 3600;
+  clock.clock.secondaryOffset = 5 * 3600 + 30 * 60;
+  snprintf(clock.clock.primaryZone, 8, "EDT");
+  snprintf(clock.clock.secondaryZone, 8, "IST");
+  char text[80];
+  assert(timeFormatClock(clock.clock, 1792454399, text, sizeof(text)));
+  assert(std::string(text) == "Mon Oct 19 19:59:59 EDT  (05:29:59 IST)");
+  assert(timeFormatClock(clock.clock, 1792454400, text, sizeof(text)));
+  assert(std::string(text) == "Mon Oct 19 20:00:00 EDT  (05:30:00 IST)");
+  auto invalid = clock.clock;
+  invalid.valid = false;
+  assert(!timeFormatClock(invalid, 1792454400, text, sizeof(text)));
+
+  ST7305_U8g2 lcd;
+  lcd.begin(0, U8G2_R1);
+  U8G2 &display = *lcd.getU8g2();
+  const DrawRegion full = {0, 0, 400, 300};
+  const DrawRegion spinner = {240, 180, 16, 16};
+  const DrawRegion popup = {40, 2, 100, 26};
+  auto drawPopup = [](RegionCanvas &canvas) {
+    canvas.drawFrame(0, 0, canvas.width(), canvas.height());
+    canvas.drawBox(4, 3, 13, 9);
+  };
+  bool showPopup = false;
+  RegionRenderer renderer(display, [](const DrawRegion &) {});
+  renderer.add(full, 0, [](RegionCanvas &) {});
+  renderer.add(clock.region, 1, [](RegionCanvas &) {});
+  renderer.add(popup, 0, drawPopup, [&] { return showPopup; });
+  renderer.update(0);
+  assert(renderer.occluders(clock.region, clock.occluders, 24) == 0);
+  showPopup = true;
+  renderer.update(1);
+  clock.occluderCount = renderer.occluders(clock.region, clock.occluders, 24);
+  assert(clock.occluderCount == 1);
+  assert(clock.occluders[0].x == popup.x);
+  const time_t start = time(nullptr);
+  // Deliberately publish an old clock, as after a long-running fetch. The
+  // worker must repair it even when only an unrelated area is damaged.
+  drawClockOverlay(display, clock, start - 60);
+  const std::array<uint8_t, 304 * 50> original = [&] {
+    std::array<uint8_t, 304 * 50> result;
+    std::copy(display.getBufferPtr(), display.getBufferPtr() + result.size(), result.begin());
+    return result;
+  }();
+  U8G2 reference;
+  std::array<uint8_t, 304 * 50> pixels;
+  lcd.setupSurface(reference, pixels.data());
+  std::array<Panel, 6> idle;
+  std::array<std::array<Panel, 4>, 6> loading;
+  for (int second = 0; second < 6; ++second) {
+    pixels = original;
+    // Independent layer order oracle: clock first, popup last.
+    drawRegion(reference, clock.region, [&](RegionCanvas &canvas) {
+      timeFormatClock(clock.clock, start + second, text, sizeof(text));
+      canvas.setFont(u8g2_font_6x13_tf);
+      canvas.drawStr(0, 24, text);
+    });
+    drawRegion(reference, popup, drawPopup);
+    idle[second] = expectedPanel(reference);
+    const auto background = pixels;
+    for (int frame = 0; frame < 4; ++frame) {
+      pixels = background;
+      drawRegion(reference, spinner, [frame](RegionCanvas &canvas) { drawRefreshSpinner(canvas, frame); });
+      loading[second][frame] = expectedPanel(reference);
+    }
+  }
+  DisplayPresenter presenter(lcd);
+  mainThread = std::this_thread::get_id();
+  workerOnly = true;
+  assert(presenter.begin());
+  presenter.publish(&full, 1, nullptr, 0, &clock);
+  auto waitForSeconds = [&](bool busy) {
+    std::array<bool, 6> seen{};
+    std::array<bool, 4> frames{};
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    std::unique_lock<std::mutex> lock(panelMutex);
+    while (std::chrono::steady_clock::now() < deadline) {
+      panelChanged.wait_for(lock, std::chrono::milliseconds(20));
+      for (int second = 0; second < 6; ++second) {
+        if (!busy && panel == idle[second]) seen[second] = true;
+        if (busy) for (int frame = 0; frame < 4; ++frame)
+          if (panel == loading[second][frame]) { seen[second] = true; frames[frame] = true; }
+      }
+      if (std::count(seen.begin(), seen.end(), true) >= 2 &&
+          (!busy || std::all_of(frames.begin(), frames.end(), [](bool v) { return v; }))) return;
+    }
+    assert(false && "Clock stopped while caller was blocked");
+  };
+  waitForSeconds(false); // also ticks with no loading indicators
+  presenter.publish(nullptr, 0, &spinner, 1, &clock);
+  waitForSeconds(true); // no publication or application rendering during wait
+  assert(std::equal(original.begin(), original.end(), display.getBufferPtr()));
+  presenter.end();
+  fakeJoinTasks();
+  workerOnly = false;
+}
+
 static std::vector<std::pair<RefreshSource, bool>> refreshEvents;
 static void recordRefresh(RefreshSource source, bool active) { refreshEvents.emplace_back(source, active); }
 static void testRefreshScopes() {
@@ -436,5 +538,6 @@ int main() {
   for (const auto *rotation : {U8G2_R0, U8G2_R1, U8G2_R2, U8G2_R3}) testTransfers(rotation);
   testScreenSectionPlacement();
   testIndependentAnimation();
-  puts("Region renderer: clipping, scheduling, layers, rotations, spinner frames and independent animation passed");
+  testIndependentClock();
+  puts("Region renderer: clipping, scheduling, layers, rotations, spinner frames, independent animation and clock ticking passed");
 }

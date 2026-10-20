@@ -124,6 +124,21 @@ uint8_t RegionRenderer::refreshIndicators(DrawRegion *out, uint8_t capacity) con
   return count;
 }
 
+uint8_t RegionRenderer::occluders(const DrawRegion &region, DrawRegion *out, uint8_t capacity) const {
+  bool found = false;
+  uint8_t count = 0;
+  for (uint8_t i = 0; i < count_; ++i) {
+    const auto &entry = entries_[i];
+    const auto &r = entry.region;
+    if (!found && r.x == region.x && r.y == region.y && r.w == region.w && r.h == region.h) {
+      found = true;
+      continue;
+    }
+    if (found && entry.shown && overlaps(region, r) && count < capacity) out[count++] = r;
+  }
+  return count;
+}
+
 void RegionRenderer::invalidate() { invalid_ = true; }
 
 void RegionRenderer::invalidate(const DrawRegion &region) {

@@ -4,13 +4,15 @@
 #pragma once
 
 #include "region_renderer.h"
+#include "clock_overlay.h"
 #include "../bsp/ST7305_U8g2.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
 // The Arduino task renders application data and publishes pixels. The display
-// task owns SPI and a separate U8g2 surface, animating only copied rectangles.
+// task owns SPI and a separate U8g2 surface, animating copied rectangles and
+// rendering the clock from copied offsets/zone names and the system UTC clock.
 // It never calls application callbacks or reads network/SD/configuration state.
 class DisplayPresenter {
 public:
@@ -23,7 +25,8 @@ public:
   bool ready() const { return task_ != nullptr; }
   // Arduino task only. Indicators are already centered/filtered by the renderer.
   void publish(const DrawRegion *damage, uint8_t damageCount,
-               const DrawRegion *indicators, uint8_t indicatorCount);
+               const DrawRegion *indicators, uint8_t indicatorCount,
+               const ClockOverlay *clock = nullptr);
 
 private:
   static constexpr uint32_t FRAME_MS = 250;
@@ -43,5 +46,7 @@ private:
   Damage pending_;
   DrawRegion indicators_[RegionRenderer::MAX_REGIONS];
   uint8_t indicatorCount_ = 0;
+  ClockOverlay clock_;
+  bool clockChanged_ = false;
   bool stopRequested_ = false;
 };

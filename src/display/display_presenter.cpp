@@ -5,6 +5,7 @@
 #include <esp_heap_caps.h>
 #include <algorithm>
 #include <cstring>
+#include <sys/time.h>
 
 namespace {
 bool overlaps(const DrawRegion &a, const DrawRegion &b) {
@@ -74,10 +75,13 @@ void DisplayPresenter::end() {
   heap_caps_free(snapshot_); snapshot_ = nullptr;
   heap_caps_free(pixels_); pixels_ = nullptr;
   pending_.count = indicatorCount_ = 0;
+  clock_ = {};
+  clockChanged_ = false;
 }
 
 void DisplayPresenter::publish(const DrawRegion *damage, uint8_t damageCount,
-                               const DrawRegion *indicators, uint8_t indicatorCount) {
+                               const DrawRegion *indicators, uint8_t indicatorCount,
+                               const ClockOverlay *clock) {
   if (!ready()) return;
   indicatorCount = std::min(indicatorCount, RegionRenderer::MAX_REGIONS);
   xSemaphoreTake(mutex_, portMAX_DELAY);
@@ -90,8 +94,9 @@ void DisplayPresenter::publish(const DrawRegion *damage, uint8_t damageCount,
   }
   if (indicatorCount) std::memcpy(indicators_, indicators, indicatorCount * sizeof(DrawRegion));
   indicatorCount_ = indicatorCount;
+  if (clock) { clock_ = *clock; clockChanged_ = true; }
   xSemaphoreGive(mutex_);
-  if (changed || damageCount) xTaskNotifyGive(task_);
+  if (changed || damageCount || clock) xTaskNotifyGive(task_);
 }
 
 void DisplayPresenter::taskEntry(void *self) {
@@ -103,11 +108,15 @@ void DisplayPresenter::run() {
   DrawRegion previous[RegionRenderer::MAX_REGIONS];
   uint8_t previousCount = 0;
   uint32_t animationStart = 0;
+  TickType_t wait = portMAX_DELAY;
+  time_t previousSecond = 0;
   for (;;) {
-    ulTaskNotifyTake(pdTRUE, previousCount ? pdMS_TO_TICKS(FRAME_MS) : portMAX_DELAY);
+    ulTaskNotifyTake(pdTRUE, wait);
     Damage damage;
     DrawRegion indicators[RegionRenderer::MAX_REGIONS];
     uint8_t count;
+    ClockOverlay clock;
+    bool clockChanged;
     xSemaphoreTake(mutex_, portMAX_DELAY);
     if (stopRequested_) {
       xSemaphoreGive(mutex_);
@@ -117,12 +126,25 @@ void DisplayPresenter::run() {
     damage = pending_;
     pending_.count = 0;
     count = indicatorCount_;
+    clock = clock_;
+    clockChanged = clockChanged_;
+    clockChanged_ = false;
     if (count) std::memcpy(indicators, indicators_, count * sizeof(DrawRegion));
     // Always start from the unmodified snapshot, restoring old spinner pixels.
     std::memcpy(pixels_, snapshot_, lcd_.bufferSize());
     xSemaphoreGive(mutex_);
 
     uint32_t now = millis();
+    struct timeval utc;
+    gettimeofday(&utc, nullptr);
+    bool hasClock = clock.region.w > 0 && clock.region.h > 0;
+    if (hasClock) {
+      drawClockOverlay(surface_, clock, utc.tv_sec);
+      // A snapshot can contain an older main-loop clock even when this second
+      // is unchanged, so always compose it; transfer only if pixels may differ.
+      if (utc.tv_sec != previousSecond || damage.count || clockChanged) damage.add(clock.region);
+      previousSecond = utc.tv_sec;
+    }
     if (!previousCount && count) animationStart = now;
     uint8_t frame = ((now - animationStart) / FRAME_MS) % 4;
     for (uint8_t i = 0; i < previousCount; ++i) damage.add(previous[i]);
@@ -140,5 +162,8 @@ void DisplayPresenter::run() {
     }
     previousCount = count;
     if (count) std::memcpy(previous, indicators, count * sizeof(DrawRegion));
+    uint32_t delayMs = hasClock ? (1000000 - utc.tv_usec + 999) / 1000 : UINT32_MAX;
+    if (count) delayMs = std::min(delayMs, FRAME_MS);
+    wait = delayMs == UINT32_MAX ? portMAX_DELAY : std::max<TickType_t>(1, pdMS_TO_TICKS(delayMs));
   }
 }
