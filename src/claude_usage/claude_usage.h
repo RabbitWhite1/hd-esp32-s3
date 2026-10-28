@@ -38,6 +38,7 @@ bool claudeUsageSetFromCookie(const String &alias, const String &cookie,
                               String &errorOut);
 bool claudeUsageRename(int idx, const String &alias, String &errorOut);
 bool claudeUsageMoveToTop(int idx, String &errorOut);  // pin this account for LCD display
+bool claudeUsageRemove(int idx, String &errorOut);  // remove account; caller persists with Save
 
 // Persistence in esp32.json. Legacy claude_org/claude_key values are migrated
 // to a claude_accounts entry named "default" and removed on the next save.

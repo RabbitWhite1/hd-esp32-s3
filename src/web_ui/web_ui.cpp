@@ -570,6 +570,8 @@ static void handleRoot() {
             "title='Pin for LCD display' aria-label='Pin for LCD display'";
     if (i == 0) html += " disabled";
     html += ">&#x2912;</button>"
+            "<button class='btn btn-sm btn-outline-danger' name='act' value='del' "
+            "title='Delete account' aria-label='Delete account'>Delete</button>"
             "</form></li>";
   }
   html += "</ul>";
@@ -1145,15 +1147,19 @@ static void handleClaudeRename() {
   String act = server.hasArg("act") ? server.arg("act") : String("");
   String error;
   bool pin = act == "top";
-  bool changed = pin ? claudeUsageMoveToTop(idx, error)
-                     : claudeUsageRename(idx, alias, error);
+  bool remove = act == "del";
+  bool changed = remove ? claudeUsageRemove(idx, error)
+                        : pin ? claudeUsageMoveToTop(idx, error)
+                              : claudeUsageRename(idx, alias, error);
   if (!changed) {
     respond(false, error);
     return;
   }
   bool saved = claudeUsageSave();
-  logInfo("Claude account %s via web UI (idx=%d)", pin ? "pinned" : "alias renamed", idx);
-  respond(saved, saved ? (pin ? "Claude account pinned for display" : "Claude alias saved")
+  logInfo("Claude account %s via web UI (idx=%d)",
+          remove ? "deleted" : pin ? "pinned" : "alias renamed", idx);
+  respond(saved, saved ? (remove ? "Claude account deleted"
+                                : pin ? "Claude account pinned for display" : "Claude alias saved")
                        : "Save failed (SD card?)");
 }
 

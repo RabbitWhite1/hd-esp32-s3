@@ -426,6 +426,17 @@ bool claudeUsageMoveToTop(int idx, String &errorOut) {
   return true;
 }
 
+bool claudeUsageRemove(int idx, String &errorOut) {
+  if (idx < 0 || idx >= accountCount) {
+    errorOut = "Unknown Claude account";
+    return false;
+  }
+  for (int i = idx; i < accountCount - 1; i++) accounts[i] = accounts[i + 1];
+  accounts[--accountCount] = Account{};
+  errorOut = "";
+  return true;
+}
+
 // Accounts are persisted in the shared config store. Keys live on the SD card
 // in plaintext, accepted here because the device is physically trusted.
 static const char *CLAUDE_ACCOUNTS_KEY = "claude_accounts";
