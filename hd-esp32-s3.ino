@@ -459,13 +459,12 @@ void drawClaudeSection(RegionCanvas &canvas) {
     snprintf(claudeTitle, sizeof(claudeTitle), "Claude Usage");
   drawUsageHeading(canvas, mx, 10, claudeTitle, claudeUsageAsOf(claudeIdx));
   canvas.drawXBMP(mx, 28 - CLAWD_ICON_H / 2, CLAWD_ICON_W, CLAWD_ICON_H, clawd_icon_bits);
-  if (claudeIdx >= 0 && !claudeUsageOk(claudeIdx) &&
-      isnan(claudeFiveHour(claudeIdx)) && isnan(claudeSevenDay(claudeIdx))) {
+  if (claudeIdx >= 0 && !claudeUsageOk(claudeIdx)) {
+    // Show the latest fetch failure even when cached percentages remain. In
+    // particular, an expired session must not look like current usage.
     canvas.setFont(u8g2_font_5x7_tf);
     canvas.drawStr(gaugeX, 28, claudeUsageStatus(claudeIdx));
   } else {
-    // A failed refresh keeps the last successful figures visible; the heading's
-    // timestamp makes their age explicit while the web UI shows the fetch error.
     drawUsageBar(canvas, gaugeX, 16, gaugeW, "5h", claudeFiveHour(claudeIdx));
     drawUsageBar(canvas, gaugeX, 32, gaugeW, "7d", claudeSevenDay(claudeIdx));
   }

@@ -54,7 +54,9 @@ button plays the refresh sounds.
 - **Claude usage:** give each account an alias, then paste its browser cookie or enter its organization
   ID and session key. Existing credentials are migrated to the alias `default`; stored keys are never
   rendered back into the web page. The device follows session-key renewals returned by Claude, but a
-  session invalidated by logout still needs a freshly pasted cookie.
+  session invalidated by logout still needs a freshly pasted cookie. After a failed refresh, the LCD
+  shows the error (such as `session expired`) in place of the usage bars; detection happens on the
+  next scheduled or KEY-requested refresh.
 - **Codex usage:** relay the access token from a logged-in Codex computer. Follow the
   [Codex usage relay guide](docs/codex-usage-relay.md).
 
