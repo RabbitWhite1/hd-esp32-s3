@@ -1193,7 +1193,8 @@ static void handleGdoc() {
   bool saved = gdocSaveUrl();     // persist to config (esp32.json)
   logInfo("gdoc URL updated via web UI");
   gdocUpdate();  // refresh the Notes box now
-  respond(saved, saved ? "Google Doc URL saved" : "Save failed (SD card?)");
+  respond(saved, saved ? (gdocUrl().length() ? "Google Doc URL saved" : "Google Doc cleared")
+                       : "Save failed (SD card?)");
 }
 
 static void handleTz() {

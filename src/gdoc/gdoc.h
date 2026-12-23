@@ -6,7 +6,8 @@
 #include <time.h>
 
 // Google Doc backend: fetches a link-shared document's plain-text export over
-// HTTPS and caches its lines for display on the LCD. No URL is baked into the
+// HTTPS and caches its lines for display on the LCD. The last fetched revision is
+// kept on SD (gdoc.txt) and shown until the next successful fetch replaces it. No URL is baked into the
 // firmware -- it is set at runtime via the web UI and persisted to SD, so the
 // module simply no-ops until then; the doc must stay shared as "anyone with the
 // link".
@@ -24,15 +25,15 @@ time_t gdocAsOf();            // wall-clock time of the last successful fetch (0
 // Pending diff: the added/edited lines of the newest revision, each as
 // "<line number> <text>", accumulated across fetches until dismissed (deletions
 // are not reported). Non-zero count is what makes the sketch show the doc-update
-// popup. The first successful fetch after boot only seeds the snapshot, so it
-// never reports a diff.
+// popup. The baseline is the SD copy, so changes made while the device was off are
+// reported too; a doc with no saved copy never reports a diff on its first fetch.
 int gdocDiffCount();              // number of pending changed lines (0 = nothing to show)
 const char *gdocDiffLine(int i);  // i-th changed line ("" if out of range)
 bool gdocDiffTruncated();         // true if more changes arrived than the buffer holds
 void gdocDiffClear();             // dismiss the pending diff (user closed the popup)
 
 // Doc URL configuration (overridable + persisted in config, esp32.json key gdoc_url).
-void gdocSetUrl(const String &url);  // set the URL (a normal Docs link is reduced to the base doc URL; the txt-export suffix is added at fetch time)
+void gdocSetUrl(const String &url);  // set the URL (a normal Docs link is reduced to the base doc URL; the txt-export suffix is added at fetch time). A different URL, including "" (none), replaces the shown text with the SD copy if it is of that doc, else clears it
 const String &gdocUrl();             // current doc URL
 void gdocLoadUrl();                  // load the URL from config (call after configBegin, before gdocUpdate)
 bool gdocSaveUrl();                  // persist the current URL to config (esp32.json); false on write failure

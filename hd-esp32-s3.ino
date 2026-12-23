@@ -771,7 +771,9 @@ void reloadFromSd() {
   codexUsageLoad();
   wifiLoadHostname();
   wifiLoadNetworks();
+  const String oldDocUrl = gdocUrl();
   gdocLoadUrl();
+  if (gdocUrl() != oldDocUrl) forceGdoc = true;  // different doc: fetch it soon
   timeLoadZones();
   weatherLoadCities();
   webReloadTodo();

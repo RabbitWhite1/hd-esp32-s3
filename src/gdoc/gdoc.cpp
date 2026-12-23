@@ -4,6 +4,7 @@
 #include "../refresh/refresh.h"
 #include "gdoc.h"
 #include "../wifi_net/wifi_net.h"
+#include "../sdcard/sdcard.h"  // last fetched revision kept in gdoc.txt
 #include "../config/config.h"  // URL + refresh interval persisted in esp32.json
 #include "../logging/logging.h"
 #include "../netsync/sync_flag.h"
@@ -29,10 +30,10 @@ static String title = "";  // document title, parsed from the export filename
 static bool ok = false;
 static time_t asOf = 0;  // wall-clock time of the last successful fetch
 
-// Snapshot of the previously fetched revision, plus the diff accumulated against
-// it. prevValid stays false until the first successful fetch has been snapshotted,
-// so a fresh boot doesn't report the whole document as "new".
-static String prevLines[MAX_DOC_LINES];
+// True once lines[] holds a revision of the current document (from the SD copy or a
+// fetch). Until then a fetch has nothing to diff against, so the whole document
+// isn't reported as "new".
+static bool haveDoc = false;
 
 // Parse a complete revision before replacing the visible text. Fetch and
 // Commit now run on the Arduino task; no renderer runs during a fetch.
@@ -44,8 +45,6 @@ static bool stagedOk = false;
 static bool stagedLinesValid = false;  // false after a failed fetch: keep the old text
 static time_t stagedAsOf = 0;
 static SyncFlag pending;
-static int prevCount = 0;
-static bool prevValid = false;
 
 static const int MAX_DIFF_LINES = 24;  // bounded: the popup can't show more anyway
 static String diffLines[MAX_DIFF_LINES];
@@ -85,9 +84,50 @@ static String normalizeDocUrl(const String &in) {
   return "https://docs.google.com/document/d/" + id;
 }
 
+// The last fetched revision, replaced on every successful fetch and shown until the
+// next one: doc URL, title, then the text lines, one per line. The URL is there so
+// a file left over from another document is ignored.
+static const char *DOC_FILE = "gdoc.txt";
+
+static void saveDoc() {
+  String out = docUrl + "\n" + title + "\n";
+  for (int i = 0; i < lineCount; i++) out += lines[i] + "\n";
+  if (!sdWriteText(DOC_FILE, out)) logWarn("Doc copy not saved (SD card?)");
+}
+
+// Replace the in-RAM document with the SD copy, or with nothing if the card has
+// no copy of the current doc.
+static void loadDoc() {
+  for (int i = 0; i < lineCount; i++) lines[i] = "";
+  lineCount = 0;
+  title = "";
+  haveDoc = ok = false;
+  asOf = 0;
+  pending.clear();
+  gdocDiffClear();
+  if (docUrl.length() == 0) return;
+
+  String text = sdReadText(DOC_FILE);
+  int urlEnd = text.indexOf('\n');
+  int titleEnd = urlEnd < 0 ? -1 : text.indexOf('\n', urlEnd + 1);
+  if (titleEnd < 0 || text.substring(0, urlEnd) != docUrl) return;
+  title = text.substring(urlEnd + 1, titleEnd);
+  int start = titleEnd + 1, nl;
+  while (lineCount < MAX_DOC_LINES && (nl = text.indexOf('\n', start)) >= 0) {
+    lines[lineCount++] = text.substring(start, nl);
+    start = nl + 1;
+  }
+  haveDoc = true;
+  logInfo("Doc loaded from SD: %d lines", lineCount);
+}
+
 void gdocSetUrl(const String &url) {
-  if (url.length() == 0) return;  // empty -> keep current
-  docUrl = normalizeDocUrl(url);
+  String next = url;
+  next.trim();
+  next = normalizeDocUrl(next);
+  if (next == docUrl) return;  // re-saving the same doc keeps its text and diff
+  docUrl = next;
+  loadDoc();
 }
 const String &gdocUrl() {
   return docUrl;
@@ -135,44 +175,37 @@ static void diffAdd(int lineNo, const String &line) {
   else diffTrunc = true;
 }
 
-// Diff the freshly parsed lines against the previous snapshot and accumulate the
-// changes, then make the new revision the snapshot. A line-level LCS decides which
-// lines are new (so an insert shifts the rest without reporting them), and only
-// the resulting lines *of the new revision* are kept -- an edit shows as its new
-// text, and a plain deletion shows nothing. Entries come out in line order because
-// the walk visits the new revision front to back. Blank lines take part in the
-// matching but are never emitted. MAX_DOC_LINES is small, so the (n+1)x(m+1) table
-// is trivial.
+// Diff the staged revision against the one on screen, before it is replaced, and
+// accumulate the changes. A line-level LCS decides which lines are new (so an insert
+// shifts the rest without reporting them), and only the resulting lines *of the new
+// revision* are kept -- an edit shows as its new text, and a plain deletion shows
+// nothing. Entries come out in line order because the walk visits the new revision
+// front to back. Blank lines take part in the matching but are never emitted.
+// MAX_DOC_LINES is small, so the (n+1)x(m+1) table is trivial.
 static uint8_t lcs[MAX_DOC_LINES + 1][MAX_DOC_LINES + 1];
 
-static void diffAgainstPrev() {
-  if (prevValid) {
-    int before = diffCount;
-    for (int i = prevCount; i >= 0; i--)
-      for (int j = lineCount; j >= 0; j--) {
-        if (i == prevCount || j == lineCount) lcs[i][j] = 0;
-        else if (prevLines[i] == lines[j]) lcs[i][j] = lcs[i + 1][j + 1] + 1;
-        else lcs[i][j] = lcs[i + 1][j] > lcs[i][j + 1] ? lcs[i + 1][j] : lcs[i][j + 1];
-      }
-    int i = 0, j = 0;
-    while (i < prevCount || j < lineCount) {
-      if (i < prevCount && j < lineCount && prevLines[i] == lines[j]) {
-        i++;  // unchanged line, present in both
-        j++;
-      } else if (i < prevCount && (j == lineCount || lcs[i + 1][j] >= lcs[i][j + 1])) {
-        i++;  // dropped from the old revision -- nothing to show
-      } else {
-        if (lines[j].length()) diffAdd(j + 1, lines[j]);
-        j++;
-      }
+static void diffStaged() {
+  int before = diffCount;
+  for (int i = lineCount; i >= 0; i--)
+    for (int j = stagedCount; j >= 0; j--) {
+      if (i == lineCount || j == stagedCount) lcs[i][j] = 0;
+      else if (lines[i] == stagedLines[j]) lcs[i][j] = lcs[i + 1][j + 1] + 1;
+      else lcs[i][j] = lcs[i + 1][j] > lcs[i][j + 1] ? lcs[i + 1][j] : lcs[i][j + 1];
     }
-    if (diffCount != before)
-      logInfo("Doc changed: %d new line(s), %d pending", diffCount - before, diffCount);
+  int i = 0, j = 0;
+  while (i < lineCount || j < stagedCount) {
+    if (i < lineCount && j < stagedCount && lines[i] == stagedLines[j]) {
+      i++;  // unchanged line, present in both
+      j++;
+    } else if (i < lineCount && (j == stagedCount || lcs[i + 1][j] >= lcs[i][j + 1])) {
+      i++;  // dropped from the old revision -- nothing to show
+    } else {
+      if (stagedLines[j].length()) diffAdd(j + 1, stagedLines[j]);
+      j++;
+    }
   }
-  for (int i = 0; i < lineCount; i++) prevLines[i] = lines[i];
-  for (int i = lineCount; i < prevCount; i++) prevLines[i] = "";  // release dropped lines
-  prevCount = lineCount;
-  prevValid = true;
+  if (diffCount != before)
+    logInfo("Doc changed: %d new line(s), %d pending", diffCount - before, diffCount);
 }
 
 int gdocDiffCount() {
@@ -275,18 +308,20 @@ void gdocFetch() {
   logInfo("Doc fetched: %d lines", stagedCount);
 }
 
-// Promote the staged revision and diff it against the previous one. Runs on the
+// Diff the staged revision against the current one, promote it and save it to SD. Runs on the
 // loop task, the only reader of lines[]/diffLines[], so the swap needs no lock
 // and the renderer never sees a half-replaced document.
 bool gdocCommit() {
   if (!pending.isSet()) return false;
   if (stagedLinesValid) {
+    if (haveDoc) diffStaged();  // collect what changed vs. the last revision (drives the popup)
     for (int i = 0; i < stagedCount; i++) lines[i] = stagedLines[i];
     for (int i = stagedCount; i < lineCount; i++) lines[i] = "";  // release dropped lines
     lineCount = stagedCount;
     if (stagedHaveTitle) title = stagedTitle;
-    diffAgainstPrev();  // collect what changed vs. the last revision (drives the popup)
+    haveDoc = true;
     asOf = stagedAsOf;
+    saveDoc();
   }
   ok = stagedOk;
   pending.clear();
